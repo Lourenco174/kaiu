@@ -13,7 +13,7 @@ import {
   Megaphone,
   X,
 } from 'lucide-react';
-import { ActionResult, KaiuCelebration, KaiuState } from '../types/kaiu';
+import { ActionResult, CardTheme, KaiuCelebration, KaiuState } from '../types/kaiu';
 import { KaiuLogo } from '../components/KaiuLogo';
 import { formatKz, formatUsd } from '../utils/format';
 
@@ -23,6 +23,7 @@ interface VirtualCardScreenProps {
   onTopUp: (amountUsd: number) => Promise<ActionResult>;
   onSpend: (merchant: string, amountUsd: number) => Promise<ActionResult>;
   onToggleFreeze: () => Promise<void>;
+  onSelectTheme: (theme: CardTheme) => Promise<void>;
   onCelebrate: (c: KaiuCelebration) => void;
 }
 
@@ -32,12 +33,125 @@ const ONLINE_SERVICES = [
   { label: 'Anúncios (Instagram/Facebook)', desc: 'Promover vendas da tua banca', amountUsd: 10.0, Icon: Megaphone },
 ];
 
+const CARD_THEMES: Array<{
+  id: CardTheme;
+  label: string;
+  swatchBg: string;
+  swatchAccent: string;
+  cardBg: string;
+  cardBorder: string;
+  wordmarkTone: 'light' | 'dark';
+  invertedIcon: boolean;
+  usdBg: string;
+  usdColor: string;
+  waveColor: string;
+  numberColor: string;
+  metaLabelColor: string;
+  metaValueColor: string;
+  chipFill: string;
+  chipStroke: string;
+}> = [
+  {
+    id: 'emerald',
+    label: 'Verde Mulemba',
+    swatchBg: '#0B6B3A',
+    swatchAccent: '#FFC531',
+    cardBg: '#0B6B3A',
+    cardBorder: 'rgba(255,255,255,0.12)',
+    wordmarkTone: 'light',
+    invertedIcon: true,
+    usdBg: '#FFC531',
+    usdColor: '#131711',
+    waveColor: 'rgba(247,245,239,0.8)',
+    numberColor: '#F7F5EF',
+    metaLabelColor: 'rgba(247,245,239,0.65)',
+    metaValueColor: '#F7F5EF',
+    chipFill: '#E8C45A',
+    chipStroke: '#9B7B20',
+  },
+  {
+    id: 'obsidian',
+    label: 'Grafite',
+    swatchBg: '#161A15',
+    swatchAccent: '#FFC531',
+    cardBg: '#161A15',
+    cardBorder: 'rgba(255,255,255,0.1)',
+    wordmarkTone: 'light',
+    invertedIcon: false,
+    usdBg: '#FFC531',
+    usdColor: '#131711',
+    waveColor: 'rgba(247,245,239,0.78)',
+    numberColor: '#F7F5EF',
+    metaLabelColor: 'rgba(247,245,239,0.58)',
+    metaValueColor: '#F7F5EF',
+    chipFill: '#D9B652',
+    chipStroke: '#8C6F1E',
+  },
+  {
+    id: 'sage',
+    label: 'Sálvia',
+    swatchBg: '#E7F0EA',
+    swatchAccent: '#0B6B3A',
+    cardBg: '#E7F0EA',
+    cardBorder: '#CDDCD2',
+    wordmarkTone: 'dark',
+    invertedIcon: false,
+    usdBg: '#0B6B3A',
+    usdColor: '#F7F5EF',
+    waveColor: 'rgba(11,107,58,0.78)',
+    numberColor: '#131711',
+    metaLabelColor: 'rgba(19,23,17,0.58)',
+    metaValueColor: '#131711',
+    chipFill: '#E4C56A',
+    chipStroke: '#9E8028',
+  },
+];
+
+const EmvChipSvg: React.FC<{ fill: string; stroke: string }> = ({ fill, stroke }) => (
+  <svg width="38" height="28" viewBox="0 0 46 34" fill="none" aria-hidden="true">
+    <rect
+      x="0.75"
+      y="0.75"
+      width="44.5"
+      height="32.5"
+      rx="7"
+      fill={fill}
+      stroke={stroke}
+      strokeWidth="1.5"
+    />
+    <line x1="15" y1="1" x2="15" y2="33" stroke={stroke} strokeWidth="1.3" />
+    <line x1="31" y1="1" x2="31" y2="33" stroke={stroke} strokeWidth="1.3" />
+    <line x1="1" y1="11.5" x2="15" y2="11.5" stroke={stroke} strokeWidth="1.3" />
+    <line x1="1" y1="22.5" x2="15" y2="22.5" stroke={stroke} strokeWidth="1.3" />
+    <line x1="31" y1="11.5" x2="45" y2="11.5" stroke={stroke} strokeWidth="1.3" />
+    <line x1="31" y1="22.5" x2="45" y2="22.5" stroke={stroke} strokeWidth="1.3" />
+  </svg>
+);
+
+const ContactlessSvg: React.FC<{ color: string }> = ({ color }) => (
+  <svg
+    width="20"
+    height="20"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke={color}
+    strokeWidth="2.1"
+    strokeLinecap="round"
+    aria-hidden="true"
+  >
+    <path d="M6.5 9.2a4.8 4.8 0 0 1 0 5.6" />
+    <path d="M10.2 6.8a8.4 8.4 0 0 1 0 10.4" />
+    <path d="M14 4.5a12 12 0 0 1 0 15" />
+  </svg>
+);
+
 export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
   state,
   onBack,
   onTopUp,
   onSpend,
   onToggleFreeze,
+  onSelectTheme,
   onCelebrate,
 }) => {
   const [revealNumber, setRevealNumber] = useState(false);
@@ -48,7 +162,11 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
   const [feedback, setFeedback] = useState('');
 
   const card = state.virtualCard;
+  const activeThemeId: CardTheme = card.theme || 'emerald';
+  const theme =
+    CARD_THEMES.find((t) => t.id === activeThemeId) || CARD_THEMES[0];
   const maskedNumber = `4532  ••••  ••••  ${card.last4}`;
+  const approxBalanceKz = Math.round(card.balanceUsd * card.exchangeRateKzPerUsd);
 
   const handleCopy = () => {
     try {
@@ -105,13 +223,13 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
   };
 
   return (
-    <div className="px-4 pt-4 pb-6 space-y-5">
+    <div className="px-4 pt-4 pb-8 space-y-5">
       <div className="flex items-center gap-3">
         <button
           type="button"
           onClick={onBack}
           aria-label="Voltar"
-          className="w-11 h-11 rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] flex items-center justify-center cursor-pointer"
+          className="w-11 h-11 rounded-full bg-[#FFFFFF] border border-[#E5DFD2] flex items-center justify-center cursor-pointer"
         >
           <ArrowLeft className="w-5 h-5" />
         </button>
@@ -120,60 +238,204 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
             Cartão Virtual (USD)
           </h1>
           <p className="text-xs text-[#5A6056]">
-            Compra na Shein, Netflix ou paga anúncios sem conta bancária
+            Shein, Netflix e anúncios sem conta bancária
           </p>
         </div>
       </div>
 
+      {/* Clean balance readout above card */}
+      <div className="text-center">
+        <p className="text-xs font-semibold text-[#5A6056]">Saldo disponível em dólares</p>
+        <p className="font-display font-extrabold text-4xl text-[#131711] tabular-nums mt-0.5">
+          {formatUsd(card.balanceUsd)}
+        </p>
+        <span className="mt-1 inline-block px-3 py-0.5 rounded-full bg-[#EAE5D9] text-xs font-semibold text-[#5A6056] tabular-nums">
+          ≈ {formatKz(approxBalanceKz)}
+        </span>
+      </div>
+
+      {/* Google Wallet Material You Virtual Card */}
       <div
-        className={`rounded-[26px] p-5 text-[#F7F5EF] relative overflow-hidden shadow-md transition-opacity ${
-          card.frozen ? 'bg-[#3C423B] opacity-90' : 'bg-[#0B6B3A]'
-        }`}
+        className="relative rounded-[26px] p-5 overflow-hidden shadow-lg transition-colors duration-200 aspect-[1.586/1] flex flex-col justify-between"
+        style={{
+          backgroundColor: card.frozen ? '#484E47' : theme.cardBg,
+          border: `1.5px solid ${card.frozen ? 'rgba(255,255,255,0.12)' : theme.cardBorder}`,
+        }}
       >
+        {/* Flat Google Wallet Material You tonal curves */}
+        {!card.frozen ? (
+          <svg
+            viewBox="0 0 520 328"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+            className="absolute inset-0 w-full h-full pointer-events-none"
+          >
+            {activeThemeId === 'emerald' ? (
+              <>
+                <circle cx="475" cy="40" r="220" fill="#0E7A43" />
+                <circle cx="430" cy="335" r="215" fill="#08532C" />
+              </>
+            ) : activeThemeId === 'obsidian' ? (
+              <>
+                <circle cx="470" cy="30" r="230" fill="#1E241D" />
+                <circle cx="420" cy="340" r="195" fill="#10130F" />
+                <rect x="0" y="321" width="520" height="7" fill="#FFC531" />
+              </>
+            ) : (
+              <>
+                <circle cx="480" cy="36" r="225" fill="#D4E5DA" />
+                <circle cx="85" cy="345" r="210" fill="#F4F2EC" />
+                <rect x="0" y="321" width="520" height="7" fill="#0B6B3A" />
+              </>
+            )}
+          </svg>
+        ) : null}
 
+        {/* Top row */}
         <div className="relative z-10 flex items-center justify-between">
-          <KaiuLogo variant="wordmark" size={30} wordmarkTone="light" invertedIcon />
-          <span className="px-2.5 py-1 rounded-full bg-[#FFC531] text-[#131711] text-[11px] font-extrabold uppercase tracking-wider">
-            {card.frozen ? 'Bloqueado' : 'USD Virtual'}
-          </span>
+          <KaiuLogo
+            variant="wordmark"
+            size={30}
+            wordmarkTone={card.frozen ? 'light' : theme.wordmarkTone}
+            invertedIcon={card.frozen ? false : theme.invertedIcon}
+          />
+          <div className="flex items-center gap-2">
+            <span
+              className="px-3 py-1 rounded-full font-display font-extrabold text-[11px] tracking-wider uppercase"
+              style={{
+                backgroundColor: card.frozen ? '#FFC531' : theme.usdBg,
+                color: card.frozen ? '#131711' : theme.usdColor,
+              }}
+            >
+              {card.frozen ? 'Bloqueado' : 'USD'}
+            </span>
+            <ContactlessSvg
+              color={card.frozen ? 'rgba(247,245,239,0.65)' : theme.waveColor}
+            />
+          </div>
         </div>
 
-        <div className="relative z-10 mt-5">
-          <p className="text-xs text-[#F7F5EF]/75">Saldo disponível no cartão</p>
-          <p className="font-display font-extrabold text-4xl text-[#FFC531] tabular-nums mt-0.5">
-            {formatUsd(card.balanceUsd)}
-          </p>
-        </div>
-
-        <div className="relative z-10 mt-5">
-          <p className="font-mono text-lg tracking-widest text-[#F7F5EF] tabular-nums">
+        {/* Middle: EMV chip + card number */}
+        <div className="relative z-10 space-y-2.5 my-auto">
+          <EmvChipSvg
+            fill={card.frozen ? '#B6BBB4' : theme.chipFill}
+            stroke={card.frozen ? '#6F756E' : theme.chipStroke}
+          />
+          <p
+            className="font-mono font-bold text-[17px] sm:text-[18px] tracking-[0.14em] tabular-nums"
+            style={{ color: card.frozen ? '#F7F5EF' : theme.numberColor }}
+          >
             {revealNumber ? card.numberFull : maskedNumber}
           </p>
         </div>
 
-        <div className="relative z-10 mt-4 pt-3 border-t border-[#F7F5EF]/15 flex items-end justify-between text-xs">
-          <div>
-            <p className="text-[#F7F5EF]/65 text-[10px] uppercase">Titular</p>
-            <p className="font-bold tracking-wide">{card.cardholder}</p>
+        {/* Bottom: holder + validity + CVV */}
+        <div className="relative z-10 flex items-end justify-between text-xs pb-0.5">
+          <div className="min-w-0 pr-3">
+            <p
+              className="text-[9px] font-bold uppercase tracking-wider"
+              style={{ color: card.frozen ? 'rgba(247,245,239,0.65)' : theme.metaLabelColor }}
+            >
+              Titular
+            </p>
+            <p
+              className="font-display font-bold text-xs tracking-wide truncate"
+              style={{ color: card.frozen ? '#F7F5EF' : theme.metaValueColor }}
+            >
+              {card.cardholder}
+            </p>
           </div>
-          <div className="flex gap-5 tabular-nums">
+
+          <div className="flex gap-5 tabular-nums shrink-0">
             <div>
-              <p className="text-[#F7F5EF]/65 text-[10px] uppercase">Validade</p>
-              <p className="font-bold">{card.expiry}</p>
+              <p
+                className="text-[9px] font-bold uppercase tracking-wider"
+                style={{ color: card.frozen ? 'rgba(247,245,239,0.65)' : theme.metaLabelColor }}
+              >
+                Validade
+              </p>
+              <p
+                className="font-display font-bold text-xs"
+                style={{ color: card.frozen ? '#F7F5EF' : theme.metaValueColor }}
+              >
+                {card.expiry}
+              </p>
             </div>
             <div>
-              <p className="text-[#F7F5EF]/65 text-[10px] uppercase">CVV</p>
-              <p className="font-bold">{revealNumber ? card.cvv : '•••'}</p>
+              <p
+                className="text-[9px] font-bold uppercase tracking-wider"
+                style={{ color: card.frozen ? 'rgba(247,245,239,0.65)' : theme.metaLabelColor }}
+              >
+                CVV
+              </p>
+              <p
+                className="font-display font-bold text-xs"
+                style={{ color: card.frozen ? '#F7F5EF' : theme.metaValueColor }}
+              >
+                {revealNumber ? card.cvv : '•••'}
+              </p>
             </div>
           </div>
         </div>
       </div>
 
+      {/* 3-Color Card Theme Picker */}
+      <div className="rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] px-4 py-3 flex items-center justify-between gap-2">
+        <span className="text-xs font-bold text-[#131711]">Cor do cartão</span>
+        <div className="flex items-center gap-2" role="radiogroup" aria-label="Escolher cor do cartão">
+          {CARD_THEMES.map((t) => {
+            const selected = activeThemeId === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                onClick={() => void onSelectTheme(t.id)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border text-xs font-bold cursor-pointer transition-all ${
+                  selected
+                    ? 'border-[#0B6B3A] bg-[#E6F2EB] text-[#0B6B3A]'
+                    : 'border-[#E5DFD2] bg-[#F7F5EF] text-[#5A6056]'
+                }`}
+              >
+                <span
+                  className="w-4 h-4 rounded-full border border-black/15 flex items-center justify-center shrink-0"
+                  style={{ backgroundColor: t.swatchBg }}
+                >
+                  {selected ? (
+                    <Check
+                      className="w-2.5 h-2.5"
+                      strokeWidth={3.5}
+                      style={{ color: t.swatchAccent }}
+                    />
+                  ) : null}
+                </span>
+                <span>{t.id === 'emerald' ? 'Verde' : t.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Primary Top-up CTA */}
+      <button
+        type="button"
+        onClick={() => {
+          setFeedback('');
+          setTopUpOpen(true);
+        }}
+        className="w-full min-h-[58px] rounded-full bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer shadow-xs"
+      >
+        <PlusCircle className="w-5 h-5" />
+        <span>Carregar dólares com Kwanzas</span>
+      </button>
+
+      {/* Card actions */}
       <div className="grid grid-cols-3 gap-2.5">
         <button
           type="button"
           onClick={() => setRevealNumber((v) => !v)}
-          className="min-h-[64px] rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] p-2.5 flex flex-col items-center justify-center gap-1 cursor-pointer"
+          className="min-h-[60px] rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] p-2.5 flex flex-col items-center justify-center gap-1 cursor-pointer"
         >
           {revealNumber ? (
             <EyeOff className="w-5 h-5 text-[#0B6B3A]" />
@@ -188,7 +450,7 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
         <button
           type="button"
           onClick={handleCopy}
-          className="min-h-[64px] rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] p-2.5 flex flex-col items-center justify-center gap-1 cursor-pointer"
+          className="min-h-[60px] rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] p-2.5 flex flex-col items-center justify-center gap-1 cursor-pointer"
         >
           {copied ? (
             <Check className="w-5 h-5 text-[#0B6B3A]" />
@@ -203,7 +465,7 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
         <button
           type="button"
           onClick={() => void onToggleFreeze()}
-          className="min-h-[64px] rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] p-2.5 flex flex-col items-center justify-center gap-1 cursor-pointer"
+          className="min-h-[60px] rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] p-2.5 flex flex-col items-center justify-center gap-1 cursor-pointer"
         >
           {card.frozen ? (
             <Unlock className="w-5 h-5 text-[#0B6B3A]" />
@@ -216,33 +478,17 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
         </button>
       </div>
 
-      <button
-        type="button"
-        onClick={() => {
-          setFeedback('');
-          setTopUpOpen(true);
-        }}
-        className="w-full min-h-[58px] rounded-full bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer shadow-sm"
-      >
-        <PlusCircle className="w-5 h-5" />
-        <span>Carregar dólares com Kwanzas</span>
-      </button>
-
       {feedback ? (
         <div className="rounded-2xl bg-[#FDECE9] border border-[#C83E2B]/30 px-4 py-3 text-xs font-semibold text-[#C83E2B]">
           {feedback}
         </div>
       ) : null}
 
-      <section className="rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] p-4 space-y-3">
-        <div>
-          <h2 className="font-display font-extrabold text-base text-[#131711]">
-            Pagamentos rápidos online
-          </h2>
-          <p className="text-xs text-[#5A6056]">
-            Usa o saldo em dólares do teu cartão em serviços internacionais
-          </p>
-        </div>
+      {/* Quick online services */}
+      <section className="space-y-2.5">
+        <h2 className="font-display font-extrabold text-base text-[#131711]">
+          Pagamentos rápidos online
+        </h2>
 
         <div className="space-y-2.5">
           {ONLINE_SERVICES.map(({ label, desc, amountUsd, Icon }) => (
@@ -251,10 +497,10 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
               type="button"
               disabled={busy}
               onClick={() => void handlePayService(label, amountUsd)}
-              className="w-full min-h-[64px] rounded-2xl bg-[#F7F5EF] active:bg-[#E6F2EB] border border-[#E5DFD2] px-3.5 py-3 flex items-center justify-between gap-3 text-left cursor-pointer disabled:opacity-60"
+              className="w-full min-h-[66px] rounded-2xl bg-[#FFFFFF] active:bg-[#E6F2EB] border border-[#E5DFD2] px-4 py-3 flex items-center justify-between gap-3 text-left cursor-pointer disabled:opacity-60"
             >
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-[#0B6B3A] text-[#FFC531] flex items-center justify-center shrink-0">
+                <div className="w-10 h-10 rounded-full bg-[#E6F2EB] text-[#0B6B3A] flex items-center justify-center shrink-0">
                   <Icon className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
@@ -270,6 +516,7 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
         </div>
       </section>
 
+      {/* Top up USD modal */}
       {topUpOpen ? (
         <div
           className="fixed inset-0 z-50 bg-[#131711]/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
@@ -327,7 +574,7 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
               type="button"
               disabled={busy}
               onClick={() => void handleConfirmTopUp()}
-              className="w-full min-h-[58px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base cursor-pointer disabled:opacity-60"
+              className="w-full min-h-[58px] rounded-full bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base cursor-pointer disabled:opacity-60"
             >
               {busy ? 'A converter...' : `Carregar ${formatUsd(topUpUsd)} agora`}
             </button>

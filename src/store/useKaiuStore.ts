@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   ActionResult,
+  CardTheme,
   ConnectionMode,
   KaiuState,
   KixikilaGroup,
@@ -770,6 +771,27 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
     }
   }, [state.token, applyServerSnapshot]);
 
+  const setCardTheme = useCallback(
+    async (theme: CardTheme) => {
+      // Optimistic instant color switch
+      setState((prev) => ({
+        ...prev,
+        virtualCard: {
+          ...prev.virtualCard,
+          theme,
+        },
+      }));
+      if (!state.token) return;
+      try {
+        const res = await kaiuApi.cardSetTheme(state.token, theme);
+        if (res.ok) applyServerSnapshot(res, undefined, false);
+      } catch {
+        // Keep optimistic local preference cleanly
+      }
+    },
+    [state.token, applyServerSnapshot]
+  );
+
   return {
     state,
     syncing,
@@ -793,5 +815,6 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
     topUpVirtualCard,
     spendVirtualCard,
     toggleFreezeCard,
+    setCardTheme,
   };
 }

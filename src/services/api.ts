@@ -205,6 +205,13 @@ export const kaiuApi = {
     });
   },
 
+  cardSetTheme(token: string, theme: 'emerald' | 'obsidian' | 'sage') {
+    return apiJson<WalletSyncResponse>('/api/wallet', {
+      token,
+      body: { action: 'card_theme', theme },
+    });
+  },
+
   syncOffline(token: string, items: PendingOfflineOp[]) {
     return apiJson<WalletSyncResponse>('/api/wallet', {
       token,

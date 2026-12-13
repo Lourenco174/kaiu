@@ -85,6 +85,7 @@ export const App: React.FC = () => {
     topUpVirtualCard,
     spendVirtualCard,
     toggleFreezeCard,
+    setCardTheme,
   } = useKaiuStore(handleIncomingTransfer);
 
   const hasSavedAccount = Boolean(state.token && state.user.onboarded && state.user.phone);
@@ -248,6 +249,7 @@ export const App: React.FC = () => {
               onTopUp={topUpVirtualCard}
               onSpend={spendVirtualCard}
               onToggleFreeze={toggleFreezeCard}
+              onSelectTheme={setCardTheme}
               onCelebrate={setCelebration}
             />
           ) : route === 'history' ? (

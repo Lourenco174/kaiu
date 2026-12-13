@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import { get, put } from '@vercel/blob';
 
+export type CardTheme = 'emerald' | 'obsidian' | 'sage';
+
 export interface StoredVirtualCard {
   balanceUsd: number;
   cardholder: string;
@@ -10,6 +12,7 @@ export interface StoredVirtualCard {
   cvv: string;
   frozen: boolean;
   exchangeRateKzPerUsd: number;
+  theme?: CardTheme;
 }
 
 export interface StoredTransaction {
@@ -270,6 +273,7 @@ export function generateVirtualCard(name: string): StoredVirtualCard {
     cvv,
     frozen: false,
     exchangeRateKzPerUsd: 915,
+    theme: 'emerald',
   };
 }
 

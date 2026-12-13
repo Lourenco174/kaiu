@@ -88,6 +88,8 @@ export interface KixikilaGroup {
   members: KixikilaMember[];
 }
 
+export type CardTheme = 'emerald' | 'obsidian' | 'sage';
+
 export interface VirtualCard {
   balanceUsd: number;
   cardholder: string;
@@ -97,6 +99,7 @@ export interface VirtualCard {
   cvv: string;
   frozen: boolean;
   exchangeRateKzPerUsd: number;
+  theme?: CardTheme;
 }
 
 export interface Transaction {

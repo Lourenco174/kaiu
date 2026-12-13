@@ -468,6 +468,23 @@ export async function POST(request: Request): Promise<Response> {
       return jsonResponse(payload);
     }
 
+    // 7b. Virtual Card Theme (emerald | obsidian | sage)
+    if (action === 'card_theme') {
+      const requested = String(body.theme || '');
+      if (
+        requested !== 'emerald' &&
+        requested !== 'obsidian' &&
+        requested !== 'sage'
+      ) {
+        return jsonResponse({ ok: false, message: 'Cor de cartão inválida.' }, 400);
+      }
+      account.virtualCard.theme = requested;
+      await saveAccount(account);
+      metric('kaiu.card', 1, { outcome: 'success', op: 'theme' });
+      const payload = await buildWalletPayload(digits);
+      return jsonResponse(payload);
+    }
+
     // 8. Sync pending offline pocket operations made without internet
     if (action === 'sync_offline') {
       const items = Array.isArray(body.items) ? body.items : [];
