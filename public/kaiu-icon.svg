@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="KAIU app icon">
+  <rect width="1024" height="1024" rx="228" fill="#0B6B3A"/>
+  <circle cx="403" cy="250" r="60" fill="#FFC531"/>
+  <g fill="none" stroke="#F7F5EF" stroke-width="114" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M286 384V776"/>
+    <path d="M286 618L520 384"/>
+    <path d="M375 529L582 776L770 588"/>
+  </g>
+</svg>

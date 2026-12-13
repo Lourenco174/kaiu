@@ -1,0 +1,159 @@
+@import "tailwindcss";
+
+@theme {
+  --color-mulemba: #0B6B3A;
+  --color-mulemba-dark: #08502B;
+  --color-mulemba-soft: #E6F2EB;
+  --color-caiu: #FFC531;
+  --color-caiu-dark: #E8AE19;
+  --color-caiu-soft: #FFF5D6;
+  --color-areia: #F7F5EF;
+  --color-areia-border: #E5DFD2;
+  --color-grafite: #131711;
+  --color-grafite-muted: #5A6056;
+  --color-alerta: #C83E2B;
+  --color-alerta-soft: #FDECE9;
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  color: #131711;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom animations for KAIU! celebration, coin drop, voice bars, and QR scanner */
+@keyframes coinDrop {
+  0% {
+    transform: translateY(-96px) scale(0.75);
+    opacity: 0;
+  }
+  45% {
+    opacity: 1;
+  }
+  72% {
+    transform: translateY(8px) scale(1.08);
+    opacity: 1;
+  }
+  86% {
+    transform: translateY(-6px) scale(0.97);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes kaiuPop {
+  0% {
+    transform: scale(0.7);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes checkPulse {
+  0%, 100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.05);
+  }
+}
+
+@keyframes rippleOut {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(1.55);
+    opacity: 0;
+  }
+}
+
+@keyframes voiceWave {
+  0%, 100% {
+    transform: scaleY(0.32);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes scanSweep {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(168px);
+  }
+}
+
+@keyframes sheetUp {
+  0% {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+  100% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.animate-coin-drop {
+  animation: coinDrop 0.72s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-kaiu-pop {
+  animation: kaiuPop 0.42s cubic-bezier(0.22, 1, 0.36, 1) 0.1s both;
+}
+
+.animate-ripple {
+  animation: rippleOut 1.4s ease-out infinite;
+}
+
+.animate-voice-bar {
+  animation: voiceWave 0.75s ease-in-out infinite;
+  transform-origin: center;
+}
+
+.animate-scan-line {
+  animation: scanSweep 2.1s ease-in-out infinite;
+}
+
+.animate-sheet-up {
+  animation: sheetUp 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Hide scrollbars inside mobile phone frame for clean native feel */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
