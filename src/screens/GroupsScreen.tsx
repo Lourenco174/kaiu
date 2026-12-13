@@ -198,7 +198,7 @@ export const GroupsScreen: React.FC<GroupsScreenProps> = ({
             setFormError('');
             setCreateOpen(true);
           }}
-          className="min-h-[54px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer"
+          className="min-h-[54px] rounded-full bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           <span>Criar grupo</span>
@@ -210,9 +210,9 @@ export const GroupsScreen: React.FC<GroupsScreenProps> = ({
             setJoinError('');
             setJoinOpen(true);
           }}
-          className="min-h-[54px] rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] active:bg-[#E6F2EB] text-[#0B6B3A] font-display font-extrabold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer"
+          className="min-h-[54px] rounded-full bg-[#0B6B3A] active:bg-[#08502B] text-[#F7F5EF] font-display font-extrabold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer"
         >
-          <KeyRound className="w-4 h-4" />
+          <KeyRound className="w-4 h-4 text-[#FFC531]" />
           <span>Entrar com código</span>
         </button>
       </div>
@@ -339,7 +339,7 @@ export const GroupsScreen: React.FC<GroupsScreenProps> = ({
                 <button
                   type="button"
                   onClick={() => setPinGroupId(activeGroup.id)}
-                  className="w-full min-h-[58px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base cursor-pointer shadow-sm"
+                  className="w-full min-h-[58px] rounded-full bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base cursor-pointer shadow-sm"
                 >
                   Pagar a minha cota ({formatKz(activeGroup.contributionKz)})
                 </button>

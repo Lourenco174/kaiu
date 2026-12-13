@@ -5,11 +5,16 @@ import { KaiuLogo } from './KaiuLogo';
 interface QrCodeSvgProps {
   value: string;
   size?: number;
+  compact?: boolean;
 }
 
-export const QrCodeSvg: React.FC<QrCodeSvgProps> = ({ value, size = 212 }) => {
+export const QrCodeSvg: React.FC<QrCodeSvgProps> = ({
+  value,
+  size = 212,
+  compact = false,
+}) => {
   const { modules, moduleCount } = useMemo(() => {
-    const qr = QRCode.create(value, { errorCorrectionLevel: 'M' });
+    const qr = QRCode.create(value, { errorCorrectionLevel: compact ? 'L' : 'M' });
     const count = qr.modules.size;
     const cells: Array<{ x: number; y: number }> = [];
     for (let y = 0; y < count; y++) {
@@ -20,10 +25,37 @@ export const QrCodeSvg: React.FC<QrCodeSvgProps> = ({ value, size = 212 }) => {
       }
     }
     return { modules: cells, moduleCount: count };
-  }, [value]);
+  }, [value, compact]);
 
-  const quietZone = 2;
+  const quietZone = compact ? 1 : 2;
   const viewSize = moduleCount + quietZone * 2;
+
+  if (compact) {
+    return (
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox={`0 0 ${viewSize} ${viewSize}`}
+        width={size}
+        height={size}
+        role="img"
+        aria-label="Mini código QR KAIU"
+        className="block rounded-md"
+      >
+        <rect width={viewSize} height={viewSize} fill="#FFFFFF" />
+        {modules.map((cell) => (
+          <rect
+            key={`${cell.x}-${cell.y}`}
+            x={cell.x + quietZone}
+            y={cell.y + quietZone}
+            width={0.96}
+            height={0.96}
+            rx={0.18}
+            fill="#131711"
+          />
+        ))}
+      </svg>
+    );
+  }
 
   return (
     <div
@@ -53,7 +85,6 @@ export const QrCodeSvg: React.FC<QrCodeSvgProps> = ({ value, size = 212 }) => {
         ))}
       </svg>
 
-      {/* Center KAIU badge */}
       <div className="absolute rounded-xl bg-[#FFFFFF] p-1 shadow-sm border border-[#E5DFD2]">
         <KaiuLogo variant="icon" size={34} />
       </div>

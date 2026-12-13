@@ -276,7 +276,7 @@ export const PayMerchantScreen: React.FC<PayMerchantScreenProps> = ({
         <button
           type="button"
           onClick={handleAskPin}
-          className="w-full min-h-[60px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-lg cursor-pointer shadow-sm"
+          className="w-full min-h-[60px] rounded-full bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-lg cursor-pointer shadow-sm"
         >
           Pagar {formatKz(numericAmount)} com PIN
         </button>
@@ -353,7 +353,7 @@ export const PayMerchantScreen: React.FC<PayMerchantScreenProps> = ({
         <button
           type="button"
           onClick={() => (cameraActive ? stopCamera() : void startCameraScanner())}
-          className="mt-4 w-full min-h-[54px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer"
+          className="mt-4 w-full min-h-[54px] rounded-full bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer"
         >
           {cameraActive ? (
             <>

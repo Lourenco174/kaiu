@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useEffect } from 'react';
-import { KaiuCelebration, MainTab, ScreenRoute, Transaction } from './types/kaiu';
+import { Contact, KaiuCelebration, MainTab, ScreenRoute, Transaction } from './types/kaiu';
 import { useKaiuStore } from './store/useKaiuStore';
 import { SplashScreen } from './screens/SplashScreen';
 import { OnboardingScreen } from './screens/OnboardingScreen';
@@ -122,6 +122,14 @@ export const App: React.FC = () => {
     setRoute('send');
   }, []);
 
+  const handleQuickSendContact = useCallback((contact: Contact) => {
+    const digits = extractLocalDigits(contact.phone);
+    if (digits.length === 9) {
+      setSendPrefill({ phone: digits });
+      setRoute('send');
+    }
+  }, []);
+
   const showBottomNav = isAuthenticated && route !== 'splash' && route !== 'onboarding';
 
   return (
@@ -143,6 +151,7 @@ export const App: React.FC = () => {
               syncing={syncing}
               onSyncNow={() => void syncNow(true)}
               onNavigate={setRoute}
+              onQuickSendContact={handleQuickSendContact}
               onSetMode={setConnectionMode}
               onToggleHide={toggleHideBalances}
               onMoveOfflinePocket={moveOfflinePocket}

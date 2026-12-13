@@ -142,7 +142,7 @@ export const ReceiveScreen: React.FC<ReceiveScreenProps> = ({ state, onBack }) =
         <button
           type="button"
           onClick={() => void handleShareLink()}
-          className="w-full min-h-[58px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+          className="w-full min-h-[58px] rounded-full bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer shadow-sm"
         >
           {copiedLink ? (
             <>
@@ -160,7 +160,7 @@ export const ReceiveScreen: React.FC<ReceiveScreenProps> = ({ state, onBack }) =
         <button
           type="button"
           onClick={handleCopyPhone}
-          className="w-full min-h-[56px] rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] text-[#131711] font-display font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer"
+          className="w-full min-h-[56px] rounded-full bg-[#FFFFFF] border border-[#E5DFD2] text-[#131711] font-display font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer"
         >
           {copiedPhone ? (
             <>

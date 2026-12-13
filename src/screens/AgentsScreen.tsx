@@ -153,7 +153,7 @@ export const AgentsScreen: React.FC<AgentsScreenProps> = ({
               <button
                 type="button"
                 onClick={() => openAgentFlow(agent, 'deposit')}
-                className="min-h-[56px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
+                className="min-h-[54px] rounded-full bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <ArrowDownToLine className="w-4 h-4" />
                 <span>Depositar</span>
@@ -162,7 +162,7 @@ export const AgentsScreen: React.FC<AgentsScreenProps> = ({
               <button
                 type="button"
                 onClick={() => openAgentFlow(agent, 'withdraw')}
-                className="min-h-[56px] rounded-2xl bg-[#0B6B3A] active:bg-[#08502B] text-[#F7F5EF] font-display font-extrabold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
+                className="min-h-[54px] rounded-full bg-[#0B6B3A] active:bg-[#08502B] text-[#F7F5EF] font-display font-extrabold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <ArrowUpFromLine className="w-4 h-4 text-[#FFC531]" />
                 <span>Levantar</span>
@@ -256,7 +256,7 @@ export const AgentsScreen: React.FC<AgentsScreenProps> = ({
             <button
               type="button"
               onClick={handleContinuePin}
-              className="w-full min-h-[58px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base cursor-pointer"
+              className="w-full min-h-[58px] rounded-full bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base cursor-pointer"
             >
               {opMode === 'deposit'
                 ? `Confirmar depósito de ${formatKz(numericAmount)}`

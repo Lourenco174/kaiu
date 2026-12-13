@@ -166,7 +166,7 @@ export const KaiuSuccessScreen: React.FC<KaiuSuccessScreenProps> = ({
         <button
           type="button"
           onClick={onClose}
-          className="w-full min-h-[58px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-lg shadow-lg cursor-pointer"
+          className="w-full min-h-[58px] rounded-full bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-lg shadow-lg cursor-pointer"
         >
           Voltar ao Início
         </button>

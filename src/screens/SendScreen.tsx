@@ -231,7 +231,7 @@ export const SendScreen: React.FC<SendScreenProps> = ({
             type="button"
             disabled={lookingUp}
             onClick={() => void continueWithTypedPhone()}
-            className="w-full min-h-[56px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+            className="w-full min-h-[56px] rounded-full bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
           >
             {lookingUp ? (
               <>
@@ -271,7 +271,7 @@ export const SendScreen: React.FC<SendScreenProps> = ({
                   className="w-full min-h-[72px] rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] active:bg-[#E6F2EB] p-3.5 flex items-center justify-between gap-3 text-left cursor-pointer"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-12 h-12 rounded-2xl bg-[#0B6B3A] text-[#FFC531] font-display font-extrabold text-base flex items-center justify-center shrink-0">
+                    <div className="w-12 h-12 rounded-full bg-[#EAE5D9] text-[#0B6B3A] font-display font-extrabold text-base flex items-center justify-center shrink-0">
                       {contact.initials}
                     </div>
                     <div className="min-w-0">
@@ -432,7 +432,7 @@ export const SendScreen: React.FC<SendScreenProps> = ({
         <button
           type="button"
           onClick={continueToConfirm}
-          className="w-full min-h-[58px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-lg flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+          className="w-full min-h-[58px] rounded-full bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-lg flex items-center justify-center gap-2 cursor-pointer shadow-sm"
         >
           <span>Rever e confirmar</span>
           <ArrowRight className="w-5 h-5" />
@@ -507,7 +507,7 @@ export const SendScreen: React.FC<SendScreenProps> = ({
       <button
         type="button"
         onClick={() => setPinOpen(true)}
-        className="w-full min-h-[60px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-lg cursor-pointer shadow-sm"
+        className="w-full min-h-[60px] rounded-full bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-lg cursor-pointer shadow-sm"
       >
         Confirmar com PIN
       </button>
