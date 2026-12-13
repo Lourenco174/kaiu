@@ -94,10 +94,24 @@ const DEFAULT_MERCHANTS = [
   },
 ];
 
+async function computePinVerifier(digits: string, pin: string): Promise<string | null> {
+  try {
+    if (typeof crypto === 'undefined' || !crypto.subtle) return null;
+    const data = new TextEncoder().encode(`kaiu-ao-pin:${digits}:${pin}`);
+    const digest = await crypto.subtle.digest('SHA-256', data);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  } catch {
+    return null;
+  }
+}
+
 function createEmptyState(): KaiuState {
   return {
     version: STATE_VERSION,
     token: null,
+    offlinePinVerifier: null,
     user: {
       name: '',
       phone: '',
@@ -308,10 +322,14 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
             message: res.message || 'Não foi possível criar a tua conta.',
           };
         }
+        const verifier = await computePinVerifier(res.account?.digits || '', pin);
         seenIncomingIdsRef.current = new Set(
           (res.account?.transactions || []).map((t) => t.id)
         );
         applyServerSnapshot(res, res.token, false);
+        if (verifier) {
+          setState((prev) => ({ ...prev, offlinePinVerifier: verifier }));
+        }
         return { ok: true };
       } catch {
         return {
@@ -333,10 +351,14 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
             message: res.message || 'Não foi possível entrar. Verifica o número e o PIN.',
           };
         }
+        const verifier = await computePinVerifier(res.account?.digits || '', pin);
         seenIncomingIdsRef.current = new Set(
           (res.account?.transactions || []).map((t) => t.id)
         );
         applyServerSnapshot(res, res.token, false);
+        if (verifier) {
+          setState((prev) => ({ ...prev, offlinePinVerifier: verifier }));
+        }
         return { ok: true };
       } catch {
         return {
@@ -358,17 +380,82 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
     setState(createEmptyState());
   }, []);
 
+  const unlockWithPin = useCallback(
+    async (pin: string): Promise<ActionResult> => {
+      if (!state.user.phone || !state.user.digits) {
+        return { ok: false, message: 'Sessão não encontrada. Entra com o teu número.' };
+      }
+
+      const offlineNow =
+        state.connectionMode === 'offline' ||
+        (typeof navigator !== 'undefined' && !navigator.onLine);
+
+      if (offlineNow) {
+        if (!state.offlinePinVerifier) {
+          return {
+            ok: false,
+            message: 'Liga a internet uma vez para confirmar o teu PIN.',
+          };
+        }
+        const candidate = await computePinVerifier(state.user.digits, pin);
+        if (candidate && candidate === state.offlinePinVerifier) {
+          return { ok: true };
+        }
+        return { ok: false, message: 'PIN errado. Tenta outra vez.' };
+      }
+
+      try {
+        const res = await kaiuApi.login(state.user.phone, pin);
+        if (!res.ok || !res.token) {
+          return {
+            ok: false,
+            message: res.message || 'PIN errado. Tenta outra vez.',
+          };
+        }
+        const verifier = await computePinVerifier(state.user.digits, pin);
+        applyServerSnapshot(res, res.token, true);
+        if (verifier) {
+          setState((prev) => ({ ...prev, offlinePinVerifier: verifier }));
+        }
+        return { ok: true };
+      } catch {
+        // Fallback to local verifier if network momentarily fails
+        if (state.offlinePinVerifier) {
+          const candidate = await computePinVerifier(state.user.digits, pin);
+          if (candidate && candidate === state.offlinePinVerifier) {
+            setState((prev) => ({ ...prev, connectionMode: 'offline' }));
+            return { ok: true };
+          }
+        }
+        return { ok: false, message: 'Sem ligação agora. Tenta outra vez.' };
+      }
+    },
+    [
+      state.user.phone,
+      state.user.digits,
+      state.connectionMode,
+      state.offlinePinVerifier,
+      applyServerSnapshot,
+    ]
+  );
+
   const changePin = useCallback(
     async (currentPin: string, newPin: string): Promise<ActionResult> => {
       if (!state.token) return { ok: false, message: 'Entra na tua conta primeiro.' };
       try {
         const res = await kaiuApi.changePin(state.token, currentPin, newPin);
+        if (res.ok && state.user.digits) {
+          const verifier = await computePinVerifier(state.user.digits, newPin);
+          if (verifier) {
+            setState((prev) => ({ ...prev, offlinePinVerifier: verifier }));
+          }
+        }
         return { ok: res.ok, message: res.message };
       } catch {
         return { ok: false, message: 'Sem ligação para alterar o PIN agora.' };
       }
     },
-    [state.token]
+    [state.token, state.user.digits]
   );
 
   const lookupRecipient = useCallback(
@@ -690,6 +777,7 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
     checkPhone,
     registerAccount,
     loginAccount,
+    unlockWithPin,
     logout,
     changePin,
     lookupRecipient,

@@ -342,7 +342,7 @@ export const PayMerchantScreen: React.FC<PayMerchantScreenProps> = ({
           <span className="absolute bottom-3 right-3 w-7 h-7 border-b-4 border-r-4 border-[#FFC531] rounded-br-xl pointer-events-none" />
 
           {cameraActive ? (
-            <div className="absolute top-4 left-4 right-4 h-1 rounded-full bg-[#FFC531] shadow-[0_0_12px_#FFC531] animate-scan-line pointer-events-none" />
+            <div className="absolute top-4 left-4 right-4 h-1 rounded-full bg-[#FFC531] animate-scan-line pointer-events-none" />
           ) : null}
         </div>
 

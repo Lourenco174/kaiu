@@ -69,16 +69,10 @@ export const KaiuSuccessScreen: React.FC<KaiuSuccessScreenProps> = ({
           )}
         </div>
 
-        {/* Center animated coin + K checkmark + KAIU! */}
         <div className="flex flex-col items-center text-center my-auto py-4">
-          <div className="relative w-40 h-40 flex items-center justify-center mb-4">
-            {/* Soft ripple ring */}
-            <div className="absolute inset-3 rounded-[36px] border-2 border-[#FFC531]/40 animate-ripple" />
-
-            {/* KAIU mark with animated dropping golden coin */}
-            <div className="relative w-32 h-32 rounded-[30px] bg-[#08502B] shadow-xl flex items-center justify-center border border-[#F7F5EF]/15">
-              {/* Falling coin wrapper (animated div per rendering-animate-svg-wrapper) */}
-              <div className="animate-coin-drop absolute top-[24px] left-[43px] w-[15px] h-[15px] rounded-full bg-[#FFC531] shadow-md" />
+          <div className="relative w-36 h-36 flex items-center justify-center mb-4">
+            <div className="relative w-32 h-32 rounded-[30px] bg-[#08502B] flex items-center justify-center border border-[#F7F5EF]/20">
+              <div className="animate-coin-drop absolute top-[24px] left-[43px] w-[15px] h-[15px] rounded-full bg-[#FFC531]" />
               <svg
                 xmlns="http://www.w3.org/2000/svg"
                 viewBox="0 0 1024 1024"
@@ -141,7 +135,7 @@ export const KaiuSuccessScreen: React.FC<KaiuSuccessScreenProps> = ({
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold uppercase tracking-wide text-[#FFC531]">
-                  {isSpeaking ? 'A falar confirmação por voz...' : 'Confirmação por voz (tocar para ouvir)'}
+                  {isSpeaking ? 'A ler comprovativo...' : 'Ouvir comprovativo'}
                 </span>
                 <span className="flex items-center gap-0.5 h-4" aria-hidden="true">
                   {[0, 1, 2, 3].map((b) => (

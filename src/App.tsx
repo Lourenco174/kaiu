@@ -1,8 +1,9 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { Contact, KaiuCelebration, MainTab, ScreenRoute, Transaction } from './types/kaiu';
 import { useKaiuStore } from './store/useKaiuStore';
 import { SplashScreen } from './screens/SplashScreen';
 import { OnboardingScreen } from './screens/OnboardingScreen';
+import { PinLockScreen } from './screens/PinLockScreen';
 import { HomeScreen } from './screens/HomeScreen';
 import { SendScreen } from './screens/SendScreen';
 import { ReceiveScreen } from './screens/ReceiveScreen';
@@ -46,7 +47,10 @@ export const App: React.FC = () => {
     () => readInitialDeepLink()
   );
 
-  // Trigger KAIU! celebration automatically when another phone sends us money live!
+  // Starts locked on every cold open so returning users only enter their 4-digit PIN!
+  const [pinUnlocked, setPinUnlocked] = useState(false);
+  const hiddenSinceRef = useRef<number | null>(null);
+
   const handleIncomingTransfer = useCallback((tx: Transaction) => {
     setCelebration({
       title: 'KAIU!',
@@ -65,6 +69,7 @@ export const App: React.FC = () => {
     checkPhone,
     registerAccount,
     loginAccount,
+    unlockWithPin,
     logout,
     changePin,
     lookupRecipient,
@@ -82,32 +87,70 @@ export const App: React.FC = () => {
     toggleFreezeCard,
   } = useKaiuStore(handleIncomingTransfer);
 
-  const isAuthenticated = Boolean(state.token && state.user.onboarded);
+  const hasSavedAccount = Boolean(state.token && state.user.onboarded && state.user.phone);
+  const isUnlockedSession = hasSavedAccount && pinUnlocked;
+
+  // Automatically require PIN again when user leaves the app and comes back
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenSinceRef.current = Date.now();
+      } else if (document.visibilityState === 'visible') {
+        const awayMs = hiddenSinceRef.current ? Date.now() - hiddenSinceRef.current : 0;
+        hiddenSinceRef.current = null;
+        if (hasSavedAccount && pinUnlocked && awayMs >= 4000) {
+          setPinUnlocked(false);
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [hasSavedAccount, pinUnlocked]);
 
   const handleSplashFinish = useCallback(() => {
-    if (!isAuthenticated) {
+    if (!hasSavedAccount) {
       setRoute('onboarding');
       return;
     }
-    if (sendPrefill) {
-      setRoute('send');
-      return;
-    }
-    setRoute('home');
-  }, [isAuthenticated, sendPrefill]);
+    setRoute(sendPrefill ? 'send' : 'home');
+  }, [hasSavedAccount, sendPrefill]);
 
-  // If user just signed in and had a deep link ?pay=..., jump right into Send!
   useEffect(() => {
-    if (isAuthenticated && route === 'home' && sendPrefill) {
+    if (isUnlockedSession && route === 'home' && sendPrefill) {
       setRoute('send');
     }
-  }, [isAuthenticated, route, sendPrefill]);
+  }, [isUnlockedSession, route, sendPrefill]);
 
   const handleAuthSuccess = useCallback(() => {
+    setPinUnlocked(true);
     setRoute(sendPrefill ? 'send' : 'home');
   }, [sendPrefill]);
 
-  const handleLogout = useCallback(() => {
+  const handleUnlockPin = useCallback(
+    async (pin: string) => {
+      const res = await unlockWithPin(pin);
+      if (res.ok) {
+        setPinUnlocked(true);
+        setRoute(sendPrefill ? 'send' : 'home');
+      }
+      return res;
+    },
+    [unlockWithPin, sendPrefill]
+  );
+
+  // "Sair (bloquear com PIN)" -> locks right back to PIN-only screen
+  const handleLockApp = useCallback(() => {
+    setPinUnlocked(false);
+    setUssdOpen(false);
+    setCelebration(null);
+  }, []);
+
+  // "Trocar de conta" -> clears remembered account on this device
+  const handleSwitchAccount = useCallback(() => {
+    setPinUnlocked(false);
+    setUssdOpen(false);
+    setCelebration(null);
     logout();
     setRoute('onboarding');
   }, [logout]);
@@ -130,7 +173,8 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const showBottomNav = isAuthenticated && route !== 'splash' && route !== 'onboarding';
+  const showPinLock = route !== 'splash' && hasSavedAccount && !pinUnlocked;
+  const showBottomNav = isUnlockedSession && route !== 'splash' && route !== 'onboarding';
 
   return (
     <div className="min-h-dvh w-full bg-[#E8E3D8] flex justify-center sm:py-5 sm:px-4">
@@ -138,7 +182,14 @@ export const App: React.FC = () => {
         <main className="flex-1 overflow-y-auto no-scrollbar">
           {route === 'splash' ? (
             <SplashScreen onFinish={handleSplashFinish} />
-          ) : !isAuthenticated || route === 'onboarding' ? (
+          ) : showPinLock ? (
+            <PinLockScreen
+              userName={state.user.name}
+              userPhone={state.user.phone}
+              onUnlockWithPin={handleUnlockPin}
+              onSwitchAccount={handleSwitchAccount}
+            />
+          ) : !hasSavedAccount || route === 'onboarding' ? (
             <OnboardingScreen
               onCheckPhone={checkPhone}
               onRegister={registerAccount}
@@ -208,7 +259,8 @@ export const App: React.FC = () => {
               onSetMode={setConnectionMode}
               onOpenUssd={() => setUssdOpen(true)}
               onChangePin={changePin}
-              onLogout={handleLogout}
+              onLockApp={handleLockApp}
+              onSwitchAccount={handleSwitchAccount}
             />
           )}
         </main>
@@ -220,21 +272,25 @@ export const App: React.FC = () => {
           />
         ) : null}
 
-        <KaiuSuccessScreen
-          celebration={celebration}
-          onClose={handleCloseCelebration}
-        />
+        {isUnlockedSession ? (
+          <KaiuSuccessScreen
+            celebration={celebration}
+            onClose={handleCloseCelebration}
+          />
+        ) : null}
 
-        <UssdModal
-          open={ussdOpen}
-          state={state}
-          onClose={() => setUssdOpen(false)}
-          onLookupRecipient={lookupRecipient}
-          onSend={sendMoney}
-          onPayMerchant={payMerchant}
-          onAgentOp={agentOperation}
-          onPayKixikila={payKixikilaContribution}
-        />
+        {isUnlockedSession ? (
+          <UssdModal
+            open={ussdOpen}
+            state={state}
+            onClose={() => setUssdOpen(false)}
+            onLookupRecipient={lookupRecipient}
+            onSend={sendMoney}
+            onPayMerchant={payMerchant}
+            onAgentOp={agentOperation}
+            onPayKixikila={payKixikilaContribution}
+          />
+        ) : null}
       </div>
     </div>
   );

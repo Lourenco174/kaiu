@@ -126,12 +126,10 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
       </div>
 
       <div
-        className={`rounded-[26px] p-5 text-[#F7F5EF] relative overflow-hidden shadow-lg transition-opacity ${
+        className={`rounded-[26px] p-5 text-[#F7F5EF] relative overflow-hidden shadow-md transition-opacity ${
           card.frozen ? 'bg-[#3C423B] opacity-90' : 'bg-[#0B6B3A]'
         }`}
       >
-        <div className="absolute -right-10 -top-10 w-36 h-36 rounded-full bg-[#08502B]/70 pointer-events-none" />
-        <div className="absolute -right-4 bottom-8 w-16 h-16 rounded-full bg-[#FFC531]/20 pointer-events-none" />
 
         <div className="relative z-10 flex items-center justify-between">
           <KaiuLogo variant="wordmark" size={30} wordmarkTone="light" invertedIcon />

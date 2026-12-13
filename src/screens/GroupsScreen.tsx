@@ -4,7 +4,7 @@ import {
   Plus,
   CheckCircle2,
   Clock,
-  Award,
+  Wallet,
   Copy,
   Check,
   KeyRound,
@@ -289,7 +289,7 @@ export const GroupsScreen: React.FC<GroupsScreenProps> = ({
               <div className="rounded-2xl bg-[#08502B] border border-[#FFC531]/35 p-3.5 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-11 h-11 rounded-xl bg-[#FFC531] text-[#131711] flex items-center justify-center shrink-0">
-                    <Award className="w-6 h-6" />
+                    <Wallet className="w-6 h-6" />
                   </div>
                   <div className="min-w-0">
                     <p className="text-[11px] font-bold uppercase tracking-wider text-[#FFC531]">
@@ -390,7 +390,7 @@ export const GroupsScreen: React.FC<GroupsScreenProps> = ({
                           {member.receivedPayout
                             ? 'Já recebeu o pote'
                             : isNext
-                              ? 'Próximo a receber ★'
+                              ? 'Próximo a receber'
                               : `Vez na ronda ${member.order}`}
                         </p>
                       </div>

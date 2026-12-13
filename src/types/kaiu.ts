@@ -137,6 +137,7 @@ export interface KaiuCelebration {
 export interface KaiuState {
   version: number;
   token: string | null;
+  offlinePinVerifier: string | null;
   user: UserProfile;
   connectionMode: ConnectionMode;
   hideBalances: boolean;

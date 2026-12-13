@@ -7,6 +7,7 @@ import {
   SignalLow,
   WifiOff,
   LogOut,
+  Lock,
   KeyRound,
   ChevronRight,
   ShieldCheck,
@@ -22,7 +23,8 @@ interface ProfileScreenProps {
   onSetMode: (mode: ConnectionMode) => void;
   onOpenUssd: () => void;
   onChangePin: (currentPin: string, newPin: string) => Promise<ActionResult>;
-  onLogout: () => void;
+  onLockApp: () => void;
+  onSwitchAccount: () => void;
 }
 
 export const ProfileScreen: React.FC<ProfileScreenProps> = ({
@@ -31,7 +33,8 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   onSetMode,
   onOpenUssd,
   onChangePin,
-  onLogout,
+  onLockApp,
+  onSwitchAccount,
 }) => {
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [currentPin, setCurrentPin] = useState('');
@@ -235,14 +238,26 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
 
         <button
           type="button"
-          onClick={onLogout}
+          onClick={onLockApp}
+          className="w-full min-h-[54px] rounded-xl bg-[#E6F2EB] border border-[#0B6B3A]/20 px-4 flex items-center justify-between text-sm font-bold text-[#0B6B3A] cursor-pointer"
+        >
+          <span className="inline-flex items-center gap-2">
+            <Lock className="w-4 h-4" />
+            Sair (bloquear com PIN)
+          </span>
+          <ChevronRight className="w-4 h-4 text-[#0B6B3A]" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onSwitchAccount}
           className="w-full min-h-[54px] rounded-xl bg-[#FDECE9] border border-[#C83E2B]/20 px-4 flex items-center justify-between text-sm font-bold text-[#C83E2B] cursor-pointer"
         >
           <span className="inline-flex items-center gap-2">
             <LogOut className="w-4 h-4" />
-            Sair desta conta
+            Trocar de conta (outro número)
           </span>
-          <ChevronRight className="w-4 h-4" />
+          <ChevronRight className="w-4 h-4 text-[#C83E2B]" />
         </button>
       </section>
 

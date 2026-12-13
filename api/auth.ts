@@ -30,19 +30,27 @@ export async function POST(request: Request): Promise<Response> {
 
     if (action === 'check_phone') {
       const digits = extractLocalDigits(String(body.phone || ''));
-      if (digits.length !== 9) {
+      if (digits.length !== 9 || !digits.startsWith('9')) {
         return jsonResponse(
-          { ok: false, message: 'Escreve os 9 números do telemóvel em Angola.' },
+          {
+            ok: false,
+            message: 'Escreve um número válido de Angola com 9 dígitos (começa por 9).',
+          },
           400
         );
       }
-      const existing = await getAccount(digits);
-      if (existing && existing.registered) {
+      const [existing, dir] = await Promise.all([
+        getAccount(digits),
+        getDirectory(),
+      ]);
+      const inDirectory = dir.users.find((u) => u.digits === digits);
+      if ((existing && existing.registered) || inDirectory) {
+        const displayName = existing?.name || inDirectory?.name || '';
         return jsonResponse({
           ok: true,
           exists: true,
-          firstName: existing.name.split(' ')[0],
-          phone: existing.phone,
+          firstName: displayName.split(' ')[0],
+          phone: existing?.phone || inDirectory?.phone || formatAngolanPhone(digits),
         });
       }
       return jsonResponse({
@@ -59,9 +67,12 @@ export async function POST(request: Request): Promise<Response> {
       const name = String(body.name || '').trim();
       const pin = String(body.pin || '').trim();
 
-      if (digits.length !== 9) {
+      if (digits.length !== 9 || !digits.startsWith('9')) {
         return jsonResponse(
-          { ok: false, message: 'Escreve os 9 números do teu telemóvel em Angola.' },
+          {
+            ok: false,
+            message: 'Escreve um número válido de Angola com 9 dígitos (começa por 9).',
+          },
           400
         );
       }
@@ -78,14 +89,19 @@ export async function POST(request: Request): Promise<Response> {
         );
       }
 
-      const existing = await getAccount(digits);
-      if (existing && existing.registered) {
+      const [existing, dirCheck] = await Promise.all([
+        getAccount(digits),
+        getDirectory(),
+      ]);
+      const alreadyInDir = dirCheck.users.some((u) => u.digits === digits);
+      if ((existing && existing.registered) || alreadyInDir) {
         metric('kaiu.auth', 1, { action: 'register', outcome: 'already_exists' });
         return jsonResponse(
           {
             ok: false,
             code: 'ACCOUNT_EXISTS',
-            message: 'Este número já tem conta KAIU. Entra com o teu PIN.',
+            message:
+              'Este número já está cadastrado na KAIU. Não é possível registar duas vezes — entra com o teu PIN.',
           },
           409
         );
