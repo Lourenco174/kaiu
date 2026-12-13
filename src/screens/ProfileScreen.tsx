@@ -11,6 +11,8 @@ import {
   KeyRound,
   ChevronRight,
   ShieldCheck,
+  ShieldAlert,
+  Gauge,
   X,
 } from 'lucide-react';
 import { ActionResult, ConnectionMode, KaiuState, ScreenRoute } from '../types/kaiu';
@@ -103,6 +105,87 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
         </div>
       </section>
 
+      {/* Security SMS lockout alert banner if present */}
+      {state.user.lastSecurityAlert ? (
+        <section className="rounded-2xl bg-[#FFF5D6] border border-[#FFC531] p-4 flex items-start gap-3">
+          <ShieldAlert className="w-5 h-5 text-[#805B00] shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <p className="text-xs font-extrabold text-[#131711]">Aviso de segurança</p>
+            <p className="text-xs text-[#5A6056] mt-0.5 leading-relaxed">
+              {state.user.lastSecurityAlert}
+            </p>
+          </div>
+        </section>
+      ) : null}
+
+      {/* KYC Tier Limits & Transparent Fee Table */}
+      <section className="rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 font-display font-extrabold text-sm text-[#131711]">
+            <Gauge className="w-4 h-4 text-[#0B6B3A]" />
+            <span>Limites e taxas</span>
+          </span>
+          <span className="px-2.5 py-0.5 rounded-full bg-[#E6F2EB] text-[#0B6B3A] text-[11px] font-bold">
+            {state.user.kycTierLabel || 'Escalão 1 — Só telemóvel'}
+          </span>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-[#5A6056]">Movimentado hoje</span>
+            <span className="font-bold text-[#131711] tabular-nums">
+              {formatKz(state.user.dailyOutflowKz || 0)} /{' '}
+              {formatKz(state.user.dailyLimitKz || 50000)}
+            </span>
+          </div>
+          <div className="h-2 rounded-full bg-[#EAE5D9] overflow-hidden">
+            <div
+              className="h-full rounded-full bg-[#0B6B3A]"
+              style={{
+                width: `${Math.min(
+                  100,
+                  Math.round(
+                    ((state.user.dailyOutflowKz || 0) /
+                      Math.max(1, state.user.dailyLimitKz || 50000)) *
+                      100
+                  )
+                )}%`,
+              }}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2 text-[11px] pt-1">
+          <div className="rounded-xl bg-[#F7F5EF] p-2.5">
+            <p className="text-[#5A6056]">Por operação</p>
+            <p className="font-display font-extrabold text-xs text-[#131711] tabular-nums mt-0.5">
+              {formatKz(state.user.singleTxLimitKz || 30000)}
+            </p>
+          </div>
+          <div className="rounded-xl bg-[#F7F5EF] p-2.5">
+            <p className="text-[#5A6056]">Saldo máximo</p>
+            <p className="font-display font-extrabold text-xs text-[#131711] tabular-nums mt-0.5">
+              {formatKz(state.user.maxBalanceKz || 250000)}
+            </p>
+          </div>
+        </div>
+
+        <div className="border-t border-[#F0ECE2] pt-2.5 space-y-1 text-[11px] text-[#5A6056]">
+          <div className="flex items-center justify-between">
+            <span>Envios KAIU (mín. 10 Kz)</span>
+            <span className="font-bold text-[#0B6B3A]">0 Kz (Promo • normal 0,5%)</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span>Pagar comerciante QR</span>
+            <span className="font-bold text-[#0B6B3A]">0 Kz (Promo • normal 1,0%)</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span>Levantamento em agente</span>
+            <span className="font-bold text-[#0B6B3A]">0 Kz (Promo • normal 1,5%)</span>
+          </div>
+        </div>
+      </section>
+
       {/* USSD Offline Access */}
       <section className="rounded-[26px] bg-[#131711] text-[#F7F5EF] p-5 space-y-3 border-2 border-[#FFC531]">
         <div className="flex items-start gap-3">
@@ -186,6 +269,27 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
               </p>
               <p className="text-xs text-[#5A6056]">
                 Saldo {formatUsd(state.virtualCard.balanceUsd)} • Shein, Netflix, anúncios
+              </p>
+            </div>
+          </div>
+          <ChevronRight className="w-5 h-5 text-[#5A6056] shrink-0" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('verify')}
+          className="w-full min-h-[68px] px-4 py-3 flex items-center justify-between gap-3 text-left active:bg-[#F7F5EF] cursor-pointer"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-xl bg-[#E6F2EB] text-[#0B6B3A] flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="font-display font-extrabold text-sm text-[#131711]">
+                Verificar comprovativo anti-burla
+              </p>
+              <p className="text-xs text-[#5A6056]">
+                Confirmar código KAIU-XXXX-XXXX na hora
               </p>
             </div>
           </div>

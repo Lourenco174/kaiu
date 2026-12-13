@@ -7,6 +7,9 @@ import {
   Volume2,
   X,
   Receipt,
+  ShieldCheck,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { KaiuState, Transaction } from '../types/kaiu';
 import { formatKz, formatKzNumber, formatTimeLabel } from '../utils/format';
@@ -22,6 +25,7 @@ type FilterKey = 'all' | 'in' | 'out' | 'offline';
 export const HistoryScreen: React.FC<HistoryScreenProps> = ({ state, onBack }) => {
   const [filter, setFilter] = useState<FilterKey>('all');
   const [selectedTx, setSelectedTx] = useState<Transaction | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
 
   const filtered = state.transactions.filter((tx) => {
     if (filter === 'in') return tx.amountKz > 0;
@@ -204,6 +208,41 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({ state, onBack }) =
                   <p className="font-display font-extrabold text-2xl text-[#131711] tracking-widest tabular-nums">
                     {selectedTx.pickupCode}
                   </p>
+                </div>
+              ) : null}
+
+              {selectedTx.receiptCode ? (
+                <div className="mt-3 rounded-xl bg-[#F7F5EF] border border-[#E5DFD2] p-3 flex items-center justify-between gap-2 text-left">
+                  <div className="min-w-0">
+                    <p className="inline-flex items-center gap-1 text-[10px] font-bold text-[#0B6B3A] uppercase">
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      Código verificável anti-burla
+                    </p>
+                    <p className="font-mono font-extrabold text-sm text-[#131711] tracking-wider mt-0.5">
+                      {selectedTx.receiptCode}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const origin =
+                        typeof window !== 'undefined'
+                          ? window.location.origin
+                          : 'https://kaiu-seven.vercel.app';
+                      const url = `${origin}/?verify=${encodeURIComponent(selectedTx.receiptCode || '')}`;
+                      try {
+                        navigator.clipboard?.writeText(url);
+                      } catch {
+                        // ignore
+                      }
+                      setCopiedCode(true);
+                      window.setTimeout(() => setCopiedCode(false), 1800);
+                    }}
+                    className="px-3 py-1.5 rounded-full bg-[#0B6B3A] text-[#F7F5EF] text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    {copiedCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedCode ? 'Copiado' : 'Link'}</span>
+                  </button>
                 </div>
               ) : null}
             </div>

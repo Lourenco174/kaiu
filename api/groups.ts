@@ -1,21 +1,25 @@
 import { metric } from '@vercel/functions';
 import {
+  assertAndVerifyPin,
+  checkAndConsumeDailyOutflow,
   extractLocalDigits,
   formatAngolanPhone,
   generateInviteCode,
+  generateReceiptCode,
   getAccount,
   getGroup,
   getGroupsIndex,
   getUserGroups,
   jsonResponse,
+  maskDisplayName,
   sanitizeAccountForClient,
   saveAccount,
   saveGroup,
   saveGroupsIndex,
+  saveReceipt,
   StoredKixikilaGroup,
   StoredKixikilaMember,
   StoredTransaction,
-  verifyPin,
   verifySessionToken,
 } from './_lib/store.js';
 
@@ -47,9 +51,9 @@ export async function POST(request: Request): Promise<Response> {
       if (name.length < 3) {
         return jsonResponse({ ok: false, message: 'Dá um nome ao grupo de kixikila.' }, 400);
       }
-      if (contributionKz < 1000) {
+      if (contributionKz < 500) {
         return jsonResponse(
-          { ok: false, message: 'A contribuição mínima é 1.000 Kz.' },
+          { ok: false, message: 'A contribuição mínima é 500 Kz.' },
           400
         );
       }
@@ -69,7 +73,7 @@ export async function POST(request: Request): Promise<Response> {
       const seenDigits = new Set<string>([digits]);
       for (const rawPhone of invitePhonesRaw) {
         const d = extractLocalDigits(String(rawPhone || ''));
-        if (d.length !== 9 || seenDigits.has(d)) continue;
+        if (d.length !== 9 || !d.startsWith('9') || seenDigits.has(d)) continue;
         seenDigits.add(d);
         const existingUser = await getAccount(d);
         members.push({
@@ -160,9 +164,12 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     if (action === 'pay') {
-      const pin = String(body.pin || '');
-      if (!verifyPin(pin, account.pinSalt, account.pinHash)) {
-        return jsonResponse({ ok: false, message: 'PIN errado. Tenta outra vez.' }, 401);
+      const pinCheck = await assertAndVerifyPin(account, String(body.pin || ''));
+      if (!pinCheck.ok) {
+        return jsonResponse(
+          { ok: false, locked: pinCheck.locked, message: pinCheck.message },
+          pinCheck.status
+        );
       }
 
       const groupId = String(body.groupId || '');
@@ -189,8 +196,15 @@ export async function POST(request: Request): Promise<Response> {
         );
       }
 
+      const limitCheck = checkAndConsumeDailyOutflow(account, group.contributionKz);
+      if (!limitCheck.ok) {
+        return jsonResponse({ ok: false, message: limitCheck.message }, 400);
+      }
+
       account.balanceKz -= group.contributionKz;
       const now = new Date().toISOString();
+      const receiptCode = generateReceiptCode();
+
       const myTx: StoredTransaction = {
         id: `tx-${Date.now()}-kx`,
         type: 'kixikila',
@@ -199,16 +213,16 @@ export async function POST(request: Request): Promise<Response> {
           ? `Cota da ronda ${group.currentRound} • USSD *404#`
           : `Cota da ronda ${group.currentRound}`,
         amountKz: -group.contributionKz,
+        feeKz: 0,
         createdAt: now,
         isOffline: viaUssd,
         viaUssd,
         source: 'principal',
+        receiptCode,
       };
       account.transactions = [myTx, ...account.transactions].slice(0, 120);
-
       me.paidCurrentRound = true;
 
-      // If ALL members paid in a multi-member group, automatically pay out the pot to the round recipient!
       let payoutRecipientName: string | undefined;
       if (group.members.length >= 2 && group.members.every((m) => m.paidCurrentRound)) {
         const recipient =
@@ -221,6 +235,7 @@ export async function POST(request: Request): Promise<Response> {
           const recipientAcc =
             recipient.digits === digits ? account : await getAccount(recipient.digits);
           if (recipientAcc) {
+            const potReceiptCode = generateReceiptCode();
             recipientAcc.balanceKz += potKz;
             const potTx: StoredTransaction = {
               id: `tx-${Date.now()}-kx-pot`,
@@ -231,6 +246,7 @@ export async function POST(request: Request): Promise<Response> {
               createdAt: now,
               isOffline: false,
               source: 'principal',
+              receiptCode: potReceiptCode,
             };
             recipientAcc.transactions = [potTx, ...recipientAcc.transactions].slice(0, 120);
             if (recipient.digits !== digits) {
@@ -238,7 +254,6 @@ export async function POST(request: Request): Promise<Response> {
             }
           }
 
-          // Advance to next round
           const allReceived = group.members.every((m) => m.receivedPayout);
           group.currentRound += 1;
           for (const m of group.members) {
@@ -248,7 +263,23 @@ export async function POST(request: Request): Promise<Response> {
         }
       }
 
-      await Promise.all([saveAccount(account), saveGroup(group)]);
+      await Promise.all([
+        saveAccount(account),
+        saveGroup(group),
+        saveReceipt({
+          code: receiptCode,
+          type: 'kixikila',
+          amountKz: group.contributionKz,
+          feeKz: 0,
+          senderMasked: maskDisplayName(account.name),
+          recipientMasked: group.name,
+          status: 'CONFIRMADO',
+          createdAt: now,
+          isOffline: viaUssd,
+          note: `Ronda ${group.currentRound}`,
+        }),
+      ]);
+
       const groups = await getUserGroups(digits);
       metric('kaiu.groups', 1, { action: 'pay', outcome: 'success' });
 
@@ -258,6 +289,7 @@ export async function POST(request: Request): Promise<Response> {
         group,
         groups,
         payoutRecipientName,
+        receiptCode,
       });
     }
 

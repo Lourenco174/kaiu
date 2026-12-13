@@ -100,6 +100,7 @@ export const GroupsScreen: React.FC<GroupsScreenProps> = ({
       subDetail: res.payoutRecipientName
         ? `Ronda completa! Pote entregue a ${res.payoutRecipientName}.`
         : `Cota da ronda ${activeGroup.currentRound} confirmada`,
+      receiptCode: res.receiptCode,
       isOffline: state.connectionMode !== 'online',
       voiceText: `KAIU! Pagou ${formatKzNumber(activeGroup.contributionKz)} Kwanzas na ${activeGroup.name}.`,
     });

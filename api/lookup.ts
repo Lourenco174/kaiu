@@ -1,4 +1,5 @@
 import { metric } from '@vercel/functions';
+import { checkRateLimit } from './_lib/ratelimit.js';
 import {
   extractLocalDigits,
   formatAngolanPhone,
@@ -10,16 +11,32 @@ import {
 export async function GET(request: Request): Promise<Response> {
   const startedAt = performance.now();
   try {
+    // P0 #4: Recipient name resolution ONLY inside authenticated + rate-limited lookup
     const callerDigits = verifySessionToken(request);
     if (!callerDigits) {
       return jsonResponse({ ok: false, message: 'Entra na tua conta primeiro.' }, 401);
     }
 
+    const rl = await checkRateLimit({
+      request,
+      bucket: 'auth_lookup',
+      keyOverride: `usr_${callerDigits}`,
+      maxRequests: 30,
+      windowMs: 15 * 60 * 1000,
+    });
+    if (!rl.allowed) {
+      metric('kaiu.security.rate_limit', 1, { bucket: 'auth_lookup' });
+      return jsonResponse(
+        { ok: false, message: 'Muitas consultas seguidas. Aguarda alguns minutos.' },
+        429
+      );
+    }
+
     const url = new URL(request.url);
     const digits = extractLocalDigits(url.searchParams.get('phone') || '');
-    if (digits.length !== 9) {
+    if (digits.length !== 9 || !digits.startsWith('9')) {
       return jsonResponse(
-        { ok: false, message: 'Escreve os 9 números do telemóvel.' },
+        { ok: false, message: 'Escreve os 9 números do telemóvel (começa por 9).' },
         400
       );
     }
@@ -49,7 +66,7 @@ export async function GET(request: Request): Promise<Response> {
     return jsonResponse({
       ok: true,
       registered: false,
-      name: `Novo utilizador (${formatAngolanPhone(digits)})`,
+      name: formatAngolanPhone(digits),
       phone: formatAngolanPhone(digits),
       digits,
     });

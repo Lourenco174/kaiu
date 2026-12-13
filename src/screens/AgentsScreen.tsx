@@ -47,8 +47,8 @@ export const AgentsScreen: React.FC<AgentsScreenProps> = ({
 
   const handleContinuePin = () => {
     if (!activeAgent) return;
-    if (numericAmount < 500) {
-      setError('O valor mínimo nos agentes é 500 Kz.');
+    if (numericAmount < 200) {
+      setError('O valor mínimo nos agentes é 200 Kz.');
       return;
     }
     if (opMode === 'withdraw' && numericAmount > state.user.balanceKz) {
@@ -84,6 +84,7 @@ export const AgentsScreen: React.FC<AgentsScreenProps> = ({
         : `Levantamento em ${activeAgent.name}`,
       subDetail: activeAgent.market,
       pickupCode: res.pickupCode,
+      receiptCode: res.receiptCode,
       isOffline: state.connectionMode !== 'online',
       voiceText: isDeposit
         ? `KAIU! Depositou ${formatKzNumber(numericAmount)} Kwanzas no agente ${activeAgent.name}.`

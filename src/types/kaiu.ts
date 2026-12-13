@@ -13,7 +13,8 @@ export type ScreenRoute =
   | 'groups'
   | 'card'
   | 'history'
-  | 'profile';
+  | 'profile'
+  | 'verify';
 
 export type TransactionType =
   | 'send'
@@ -26,6 +27,20 @@ export type TransactionType =
   | 'card_spend'
   | 'pocket_move';
 
+export interface FeeRule {
+  standardPercent: number;
+  promoActive: boolean;
+  activePercent: number;
+  label: string;
+}
+
+export interface FeeSchedule {
+  p2p_send: FeeRule;
+  merchant_qr: FeeRule;
+  agent_withdraw: FeeRule;
+  card_topup_spread: FeeRule;
+}
+
 export interface UserProfile {
   name: string;
   phone: string;
@@ -33,6 +48,13 @@ export interface UserProfile {
   balanceKz: number;
   offlineBalanceKz: number;
   onboarded: boolean;
+  kycTier?: 'tier_1' | 'tier_2';
+  kycTierLabel?: string;
+  dailyOutflowKz?: number;
+  dailyLimitKz?: number;
+  singleTxLimitKz?: number;
+  maxBalanceKz?: number;
+  lastSecurityAlert?: string | null;
 }
 
 export interface Contact {
@@ -90,13 +112,13 @@ export interface KixikilaGroup {
 
 export type CardTheme = 'emerald' | 'obsidian' | 'sage';
 
+// P0 #3: VirtualCard NEVER stores PAN (numberFull) or CVV in client state or API sync.
+// Sensitive PAN/CVV are fetched ephemerally in memory via PIN-gated card_reveal.
 export interface VirtualCard {
   balanceUsd: number;
   cardholder: string;
-  numberFull: string;
   last4: string;
   expiry: string;
-  cvv: string;
   frozen: boolean;
   exchangeRateKzPerUsd: number;
   theme?: CardTheme;
@@ -108,12 +130,27 @@ export interface Transaction {
   title: string;
   subtitle: string;
   amountKz: number;
+  feeKz?: number;
   amountUsd?: number;
   createdAt: string;
   isOffline: boolean;
   viaUssd?: boolean;
   source: 'principal' | 'offline_pocket' | 'virtual_card';
   pickupCode?: string;
+  receiptCode?: string;
+}
+
+export interface VerifiedReceipt {
+  code: string;
+  type: TransactionType;
+  amountKz: number;
+  feeKz: number;
+  senderMasked: string;
+  recipientMasked: string;
+  status: 'CONFIRMADO';
+  createdAt: string;
+  isOffline: boolean;
+  note?: string;
 }
 
 export interface PendingOfflineOp {
@@ -134,6 +171,7 @@ export interface KaiuCelebration {
   voiceText: string;
   subDetail?: string;
   pickupCode?: string;
+  receiptCode?: string;
   isOffline?: boolean;
 }
 
@@ -151,14 +189,19 @@ export interface KaiuState {
   virtualCard: VirtualCard;
   transactions: Transaction[];
   pendingOfflineOps: PendingOfflineOp[];
+  feeSchedule?: FeeSchedule;
   lastSyncedAt: string | null;
 }
 
 export interface ActionResult {
   ok: boolean;
   message?: string;
+  code?: string;
+  locked?: boolean;
+  retryAfterSeconds?: number;
   transaction?: Transaction;
   pickupCode?: string;
+  receiptCode?: string;
   recipientName?: string;
   recipientRegistered?: boolean;
   payoutRecipientName?: string;

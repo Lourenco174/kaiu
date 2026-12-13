@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Signal, WifiOff, X } from 'lucide-react';
 import { ActionResult, KaiuState } from '../types/kaiu';
+import { VerifyReceiptResponse } from '../services/api';
 import { extractLocalDigits, formatKz, normalizeAngolanPhone } from '../utils/format';
 
 interface UssdModalProps {
@@ -14,6 +15,7 @@ interface UssdModalProps {
     phone?: string;
     message?: string;
   }>;
+  onVerifyReceipt: (code: string) => Promise<VerifyReceiptResponse>;
   onSend: (params: {
     recipientName: string;
     recipientPhone: string;
@@ -54,6 +56,7 @@ type UssdStep =
   | 'agent_pin'
   | 'kixikila'
   | 'kixikila_pin'
+  | 'verify_code'
   | 'result';
 
 export const UssdModal: React.FC<UssdModalProps> = ({
@@ -61,6 +64,7 @@ export const UssdModal: React.FC<UssdModalProps> = ({
   state,
   onClose,
   onLookupRecipient,
+  onVerifyReceipt,
   onSend,
   onPayMerchant,
   onAgentOp,
@@ -111,6 +115,7 @@ export const UssdModal: React.FC<UssdModalProps> = ({
             `3. Pagar Comerciante\n` +
             `4. Agente (Depositar/Levantar)\n` +
             `5. Minha Kixikila\n` +
+            `6. Verificar Comprovativo\n` +
             `0. Sair`,
           quickOptions: [
             { label: '1. Saldo', value: '1' },
@@ -118,6 +123,7 @@ export const UssdModal: React.FC<UssdModalProps> = ({
             { label: '3. Pagar', value: '3' },
             { label: '4. Agente', value: '4' },
             { label: '5. Kixikila', value: '5' },
+            { label: '6. Verificar', value: '6' },
           ],
         };
       case 'balance':
@@ -278,6 +284,15 @@ export const UssdModal: React.FC<UssdModalProps> = ({
             `Escreve o teu PIN de 4 números:`,
           quickOptions: [{ label: '0. Cancelar', value: '0' }],
         };
+      case 'verify_code':
+        return {
+          text:
+            `KAIU *404# — Verificar Comprovativo\n` +
+            `Escreve o código anti-burla:\n` +
+            `Ex: KAIU-XXXX-XXXX\n\n` +
+            `0. Voltar`,
+          quickOptions: [{ label: '0. Voltar', value: '0' }],
+        };
       case 'result':
         return {
           text: `${resultText}\n\n0. Voltar ao menu *404#`,
@@ -298,8 +313,9 @@ export const UssdModal: React.FC<UssdModalProps> = ({
       else if (val === '3') setStep('pay_merchant');
       else if (val === '4') setStep('agent_mode');
       else if (val === '5') setStep('kixikila');
+      else if (val === '6') setStep('verify_code');
       else if (val === '0') onClose();
-      else setStatusError('Opção inválida. Escolhe de 0 a 5.');
+      else setStatusError('Opção inválida. Escolhe de 0 a 6.');
       return;
     }
 
@@ -345,8 +361,8 @@ export const UssdModal: React.FC<UssdModalProps> = ({
 
     if (step === 'send_amount') {
       const amount = Number(val.replace(/\D/g, '')) || 0;
-      if (amount < 100) {
-        setStatusError('Escreve um valor a partir de 100 Kz.');
+      if (amount < 10) {
+        setStatusError('Escreve um valor a partir de 10 Kz.');
         return;
       }
       setDraftAmount(amount);
@@ -375,7 +391,9 @@ export const UssdModal: React.FC<UssdModalProps> = ({
           return;
         }
         setResultText(
-          `KAIU! Enviado via *404#:\n${formatKz(draftAmount)} para ${res.recipientName || draftName}.\nRegistado no histórico com selo Offline.`
+          `KAIU! Enviado via *404#:\n${formatKz(draftAmount)} para ${res.recipientName || draftName}.` +
+            (res.receiptCode ? `\nComprovativo: ${res.receiptCode}` : '') +
+            `\nRegistado no histórico com selo Offline.`
         );
         setStep('result');
       } finally {
@@ -397,8 +415,8 @@ export const UssdModal: React.FC<UssdModalProps> = ({
 
     if (step === 'pay_amount') {
       const amount = Number(val.replace(/\D/g, '')) || 0;
-      if (amount < 50) {
-        setStatusError('Escreve um valor válido em Kz.');
+      if (amount < 10) {
+        setStatusError('Escreve um valor a partir de 10 Kz.');
         return;
       }
       setDraftAmount(amount);
@@ -426,7 +444,9 @@ export const UssdModal: React.FC<UssdModalProps> = ({
           return;
         }
         setResultText(
-          `KAIU! Pago via *404#:\n${formatKz(draftAmount)} em ${m.name}.\nMarcado como Offline no histórico.`
+          `KAIU! Pago via *404#:\n${formatKz(draftAmount)} em ${m.name}.` +
+            (res.receiptCode ? `\nComprovativo: ${res.receiptCode}` : '') +
+            `\nMarcado como Offline no histórico.`
         );
         setStep('result');
       } finally {
@@ -450,8 +470,8 @@ export const UssdModal: React.FC<UssdModalProps> = ({
 
     if (step === 'agent_amount') {
       const amount = Number(val.replace(/\D/g, '')) || 0;
-      if (amount < 500) {
-        setStatusError('O mínimo nos agentes é 500 Kz.');
+      if (amount < 200) {
+        setStatusError('O mínimo nos agentes é 200 Kz.');
         return;
       }
       setDraftAmount(amount);
@@ -512,8 +532,39 @@ export const UssdModal: React.FC<UssdModalProps> = ({
           return;
         }
         setResultText(
-          `KAIU! Cota paga via *404#:\n${formatKz(firstGroup.contributionKz)} em ${firstGroup.name}.`
+          `KAIU! Cota paga via *404#:\n${formatKz(firstGroup.contributionKz)} em ${firstGroup.name}.` +
+            (res.receiptCode ? `\nComprovativo: ${res.receiptCode}` : '')
         );
+        setStep('result');
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    if (step === 'verify_code') {
+      setBusy(true);
+      try {
+        const res = await onVerifyReceipt(val.toUpperCase());
+        if (!res.ok) {
+          setStatusError(res.message || 'Erro ao verificar agora.');
+          return;
+        }
+        if (res.valid && res.receipt) {
+          setResultText(
+            `AUTÊNTICO (CONFIRMADO)\n` +
+              `Código: ${res.receipt.code}\n` +
+              `Valor: ${formatKz(res.receipt.amountKz)}\n` +
+              `De: ${res.receipt.senderMasked}\n` +
+              `Para: ${res.receipt.recipientMasked}`
+          );
+        } else {
+          setResultText(
+            `AVISO ANTI-BURLA!\n` +
+              `Código não encontrado na KAIU.\n` +
+              `Não entregues mercadoria sem confirmar.`
+          );
+        }
         setStep('result');
       } finally {
         setBusy(false);
@@ -591,10 +642,16 @@ export const UssdModal: React.FC<UssdModalProps> = ({
           >
             <input
               type={isPinStep ? 'password' : 'text'}
-              inputMode="numeric"
+              inputMode={step === 'verify_code' ? 'text' : 'numeric'}
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder={isPinStep ? 'Escreve o teu PIN (4 dígitos)...' : 'Escreve o número da opção...'}
+              placeholder={
+                isPinStep
+                  ? 'Escreve o teu PIN (4 dígitos)...'
+                  : step === 'verify_code'
+                    ? 'Ex: KAIU-XXXX-XXXX'
+                    : 'Escreve o número da opção...'
+              }
               className="w-full min-h-[50px] rounded-xl bg-[#131711] border-2 border-[#0B6B3A] focus:border-[#FFC531] px-4 font-mono text-base text-[#F7F5EF] outline-none"
             />
 

@@ -1,10 +1,12 @@
 import {
   AgentLocation,
   Contact,
+  FeeSchedule,
   KixikilaGroup,
   Merchant,
   PendingOfflineOp,
   Transaction,
+  VerifiedReceipt,
   VirtualCard,
 } from '../types/kaiu';
 
@@ -15,6 +17,14 @@ export interface ServerAccountPayload {
   balanceKz: number;
   offlineBalanceKz: number;
   onboarded: boolean;
+  kycTier?: 'tier_1' | 'tier_2';
+  kycTierLabel?: string;
+  dailyOutflowKz?: number;
+  dailyLimitKz?: number;
+  singleTxLimitKz?: number;
+  maxBalanceKz?: number;
+  lastSecurityAlert?: string | null;
+  feeSchedule?: FeeSchedule;
   virtualCard: VirtualCard;
   transactions: Transaction[];
 }
@@ -22,6 +32,9 @@ export interface ServerAccountPayload {
 export interface WalletSyncResponse {
   ok: boolean;
   message?: string;
+  code?: string;
+  locked?: boolean;
+  retryAfterSeconds?: number;
   token?: string;
   account?: ServerAccountPayload;
   contacts?: Contact[];
@@ -30,12 +43,52 @@ export interface WalletSyncResponse {
   merchants?: Merchant[];
   transaction?: Transaction;
   pickupCode?: string;
+  receiptCode?: string;
   recipientName?: string;
   recipientRegistered?: boolean;
   payoutRecipientName?: string;
   group?: KixikilaGroup;
   synced?: number;
-  code?: string;
+  duplicatesIgnored?: number;
+}
+
+export interface CatalogResponse {
+  ok: boolean;
+  agents?: AgentLocation[];
+  merchants?: Merchant[];
+  feeSchedule?: FeeSchedule;
+  minTransferKz?: number;
+}
+
+export interface CardRevealResponse {
+  ok: boolean;
+  numberFull?: string;
+  cvv?: string;
+  expiresInSeconds?: number;
+  locked?: boolean;
+  message?: string;
+}
+
+export interface VerifyReceiptResponse {
+  ok: boolean;
+  valid?: boolean;
+  receipt?: VerifiedReceipt;
+  message?: string;
+}
+
+function getDeviceId(): string {
+  try {
+    const key = 'kaiu_device_id';
+    let id = window.localStorage.getItem(key);
+    if (!id) {
+      const rand = Math.random().toString(36).slice(2, 10);
+      id = `dev-${Date.now().toString(36)}-${rand}`;
+      window.localStorage.setItem(key, id);
+    }
+    return id;
+  } catch {
+    return 'dev-web';
+  }
 }
 
 async function apiJson<T>(
@@ -44,6 +97,7 @@ async function apiJson<T>(
 ): Promise<T> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
+    'X-KAIU-Device': getDeviceId(),
   };
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -67,14 +121,22 @@ async function apiJson<T>(
 }
 
 export const kaiuApi = {
+  getCatalog() {
+    return apiJson<CatalogResponse>('/api/catalog', { method: 'GET' });
+  },
+
+  verifyReceipt(code: string) {
+    return apiJson<VerifyReceiptResponse>(
+      `/api/verify?code=${encodeURIComponent(code.trim().toUpperCase())}`,
+      { method: 'GET' }
+    );
+  },
+
+  // P0 #4: Only validates Angolan phone format cleanly (no existence/name/balance enumeration)
   checkPhone(phone: string) {
     return apiJson<{
       ok: boolean;
-      exists?: boolean;
-      firstName?: string;
       phone?: string;
-      hasPendingBalance?: boolean;
-      pendingBalanceKz?: number;
       message?: string;
     }>('/api/auth', {
       body: { action: 'check_phone', phone },
@@ -94,7 +156,7 @@ export const kaiuApi = {
   },
 
   changePin(token: string, currentPin: string, newPin: string) {
-    return apiJson<{ ok: boolean; message?: string }>('/api/auth', {
+    return apiJson<{ ok: boolean; locked?: boolean; message?: string }>('/api/auth', {
       token,
       body: { action: 'change_pin', currentPin, newPin },
     });
@@ -124,6 +186,7 @@ export const kaiuApi = {
   transfer(
     token: string,
     payload: {
+      clientRequestId?: string;
       recipientPhone: string;
       recipientName?: string;
       amountKz: number;
@@ -181,6 +244,13 @@ export const kaiuApi = {
     return apiJson<WalletSyncResponse>('/api/wallet', {
       token,
       body: { action: 'agent_op', ...payload },
+    });
+  },
+
+  cardReveal(token: string, pin: string) {
+    return apiJson<CardRevealResponse>('/api/wallet', {
+      token,
+      body: { action: 'card_reveal', pin },
     });
   },
 

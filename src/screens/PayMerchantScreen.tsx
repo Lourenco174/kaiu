@@ -157,8 +157,8 @@ export const PayMerchantScreen: React.FC<PayMerchantScreenProps> = ({
 
   const handleAskPin = () => {
     if (!selectedMerchant) return;
-    if (numericAmount < 50) {
-      setError('Escreve um valor válido para pagar.');
+    if (numericAmount < 10) {
+      setError('O valor mínimo para pagar é 10 Kz.');
       return;
     }
     const available = isOffline
@@ -193,6 +193,7 @@ export const PayMerchantScreen: React.FC<PayMerchantScreenProps> = ({
       amountLabel: formatKz(numericAmount),
       recipientLabel: `Pago em ${selectedMerchant.name}`,
       subDetail: selectedMerchant.location,
+      receiptCode: res.receiptCode,
       isOffline: state.connectionMode !== 'online',
       voiceText: `KAIU! Pagou ${formatKzNumber(numericAmount)} Kwanzas em ${selectedMerchant.name}.`,
     });

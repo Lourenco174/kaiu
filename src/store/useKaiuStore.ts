@@ -8,7 +8,12 @@ import {
   PendingOfflineOp,
   Transaction,
 } from '../types/kaiu';
-import { kaiuApi, WalletSyncResponse } from '../services/api';
+import {
+  CardRevealResponse,
+  kaiuApi,
+  VerifyReceiptResponse,
+  WalletSyncResponse,
+} from '../services/api';
 
 const STORAGE_KEY = 'kaiu_prod_state_v2';
 const STATE_VERSION = 2;
@@ -120,6 +125,13 @@ function createEmptyState(): KaiuState {
       balanceKz: 0,
       offlineBalanceKz: 0,
       onboarded: false,
+      kycTier: 'tier_1',
+      kycTierLabel: 'Escalão 1 — Só telemóvel',
+      dailyOutflowKz: 0,
+      dailyLimitKz: 50000,
+      singleTxLimitKz: 30000,
+      maxBalanceKz: 250000,
+      lastSecurityAlert: null,
     },
     connectionMode:
       typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'online',
@@ -131,16 +143,29 @@ function createEmptyState(): KaiuState {
     virtualCard: {
       balanceUsd: 0,
       cardholder: 'CLIENTE KAIU',
-      numberFull: '4532 0000 0000 0000',
       last4: '0000',
       expiry: '09/29',
-      cvv: '000',
       frozen: false,
       exchangeRateKzPerUsd: 915,
+      theme: 'emerald',
     },
     transactions: [],
     pendingOfflineOps: [],
     lastSyncedAt: null,
+  };
+}
+
+function sanitizeCardSnapshot(
+  raw: Partial<KaiuState['virtualCard']> | undefined
+): KaiuState['virtualCard'] {
+  return {
+    balanceUsd: Number(raw?.balanceUsd) || 0,
+    cardholder: raw?.cardholder || 'CLIENTE KAIU',
+    last4: raw?.last4 || '0000',
+    expiry: raw?.expiry || '09/29',
+    frozen: Boolean(raw?.frozen),
+    exchangeRateKzPerUsd: Number(raw?.exchangeRateKzPerUsd) || 915,
+    theme: raw?.theme || 'emerald',
   };
 }
 
@@ -155,6 +180,8 @@ function loadState(): KaiuState {
     return {
       ...createEmptyState(),
       ...parsed,
+      // P0 #3: Defensively purge any legacy persisted PAN/CVV
+      virtualCard: sanitizeCardSnapshot(parsed.virtualCard),
       agents: parsed.agents?.length ? parsed.agents : DEFAULT_AGENTS,
       merchants: parsed.merchants?.length ? parsed.merchants : DEFAULT_MERCHANTS,
     };
@@ -180,6 +207,7 @@ function decorateGroupsForUser(
 export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
   const [state, setState] = useState<KaiuState>(() => loadState());
   const [syncing, setSyncing] = useState(false);
+  const flushingOfflineRef = useRef(false);
   const seenIncomingIdsRef = useRef<Set<string>>(
     new Set(state.transactions.map((t) => t.id))
   );
@@ -193,6 +221,29 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
       // ignore storage quota errors
     }
   }, [state]);
+
+  // Fetch static catalog (agents, merchants, fees) once via cacheable /api/catalog
+  useEffect(() => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    let cancelled = false;
+    void kaiuApi
+      .getCatalog()
+      .then((res) => {
+        if (cancelled || !res.ok) return;
+        setState((prev) => ({
+          ...prev,
+          agents: res.agents?.length ? res.agents : prev.agents,
+          merchants: res.merchants?.length ? res.merchants : prev.merchants,
+          feeSchedule: res.feeSchedule || prev.feeSchedule,
+        }));
+      })
+      .catch(() => {
+        // Keep cached defaults cleanly
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const applyServerSnapshot = useCallback(
     (res: WalletSyncResponse, tokenOverride?: string | null, detectIncoming = false) => {
@@ -228,9 +279,22 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
                 balanceKz: res.account.balanceKz,
                 offlineBalanceKz: res.account.offlineBalanceKz,
                 onboarded: true,
+                kycTier: res.account.kycTier ?? prev.user.kycTier,
+                kycTierLabel: res.account.kycTierLabel ?? prev.user.kycTierLabel,
+                dailyOutflowKz: res.account.dailyOutflowKz ?? prev.user.dailyOutflowKz,
+                dailyLimitKz: res.account.dailyLimitKz ?? prev.user.dailyLimitKz,
+                singleTxLimitKz: res.account.singleTxLimitKz ?? prev.user.singleTxLimitKz,
+                maxBalanceKz: res.account.maxBalanceKz ?? prev.user.maxBalanceKz,
+                lastSecurityAlert:
+                  res.account.lastSecurityAlert !== undefined
+                    ? res.account.lastSecurityAlert
+                    : prev.user.lastSecurityAlert,
               }
             : prev.user,
-          virtualCard: res.account?.virtualCard || prev.virtualCard,
+          feeSchedule: res.account?.feeSchedule || prev.feeSchedule,
+          virtualCard: res.account?.virtualCard
+            ? sanitizeCardSnapshot(res.account.virtualCard)
+            : prev.virtualCard,
           transactions: res.account?.transactions || prev.transactions,
           contacts: res.contacts ?? prev.contacts,
           groups: res.groups
@@ -245,7 +309,7 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
     []
   );
 
-  // Sync wallet + flush offline queue when online
+  // Sync wallet + flush offline queue when online (strictly idempotent on server + locked client flush)
   const syncNow = useCallback(
     async (detectIncoming = true) => {
       if (!state.token) return;
@@ -254,15 +318,23 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
 
       setSyncing(true);
       try {
-        // Flush any queued offline operations first
-        if (state.pendingOfflineOps.length > 0) {
-          const syncRes = await kaiuApi.syncOffline(
-            state.token,
-            state.pendingOfflineOps
-          );
-          if (syncRes.ok) {
-            setState((prev) => ({ ...prev, pendingOfflineOps: [] }));
-            applyServerSnapshot(syncRes, undefined, false);
+        if (state.pendingOfflineOps.length > 0 && !flushingOfflineRef.current) {
+          flushingOfflineRef.current = true;
+          try {
+            const batch = [...state.pendingOfflineOps];
+            const sentIds = new Set(batch.map((b) => b.id));
+            const syncRes = await kaiuApi.syncOffline(state.token, batch);
+            if (syncRes.ok) {
+              setState((prev) => ({
+                ...prev,
+                pendingOfflineOps: prev.pendingOfflineOps.filter(
+                  (op) => !sentIds.has(op.id)
+                ),
+              }));
+              applyServerSnapshot(syncRes, undefined, false);
+            }
+          } finally {
+            flushingOfflineRef.current = false;
           }
         }
 
@@ -279,7 +351,7 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
     [state.token, state.connectionMode, state.pendingOfflineOps, applyServerSnapshot]
   );
 
-  // Automatic real-time polling every 4.5s while logged in & online (for instant cross-phone testing!)
+  // Automatic real-time polling every 4.5s while logged in & online
   useEffect(() => {
     if (!state.token || state.connectionMode === 'offline') return;
 
@@ -313,6 +385,10 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
     return kaiuApi.checkPhone(phone);
   }, []);
 
+  const verifyReceipt = useCallback((code: string): Promise<VerifyReceiptResponse> => {
+    return kaiuApi.verifyReceipt(code);
+  }, []);
+
   const registerAccount = useCallback(
     async (phone: string, name: string, pin: string): Promise<ActionResult> => {
       try {
@@ -320,6 +396,7 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
         if (!res.ok || !res.token) {
           return {
             ok: false,
+            code: res.code,
             message: res.message || 'Não foi possível criar a tua conta.',
           };
         }
@@ -349,6 +426,8 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
         if (!res.ok || !res.token) {
           return {
             ok: false,
+            locked: res.locked,
+            retryAfterSeconds: res.retryAfterSeconds,
             message: res.message || 'Não foi possível entrar. Verifica o número e o PIN.',
           };
         }
@@ -410,6 +489,8 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
         if (!res.ok || !res.token) {
           return {
             ok: false,
+            locked: res.locked,
+            retryAfterSeconds: res.retryAfterSeconds,
             message: res.message || 'PIN errado. Tenta outra vez.',
           };
         }
@@ -420,7 +501,6 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
         }
         return { ok: true };
       } catch {
-        // Fallback to local verifier if network momentarily fails
         if (state.offlinePinVerifier) {
           const candidate = await computePinVerifier(state.user.digits, pin);
           if (candidate && candidate === state.offlinePinVerifier) {
@@ -451,7 +531,7 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
             setState((prev) => ({ ...prev, offlinePinVerifier: verifier }));
           }
         }
-        return { ok: res.ok, message: res.message };
+        return { ok: res.ok, locked: res.locked, message: res.message };
       } catch {
         return { ok: false, message: 'Sem ligação para alterar o PIN agora.' };
       }
@@ -520,7 +600,6 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
         state.connectionMode === 'offline' ||
         (typeof navigator !== 'undefined' && !navigator.onLine);
 
-      // True Offline Pocket fallback when phone has zero network
       if (offlineNow) {
         if (params.amountKz > state.user.offlineBalanceKz) {
           return {
@@ -529,7 +608,7 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
           };
         }
         const now = new Date().toISOString();
-        const opId = `tx-off-${Date.now()}`;
+        const opId = `tx-off-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         const op: PendingOfflineOp = {
           id: opId,
           kind: 'transfer',
@@ -563,12 +642,17 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
       }
 
       try {
-        const res = await kaiuApi.transfer(state.token, params);
-        if (!res.ok) return { ok: false, message: res.message };
+        const clientRequestId = `tx-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const res = await kaiuApi.transfer(state.token, {
+          ...params,
+          clientRequestId,
+        });
+        if (!res.ok) return { ok: false, locked: res.locked, message: res.message };
         applyServerSnapshot(res, undefined, false);
         return {
           ok: true,
           transaction: res.transaction,
+          receiptCode: res.receiptCode || res.transaction?.receiptCode,
           recipientName: res.recipientName,
           recipientRegistered: res.recipientRegistered,
         };
@@ -604,7 +688,7 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
           };
         }
         const now = new Date().toISOString();
-        const opId = `tx-off-m-${Date.now()}`;
+        const opId = `tx-off-m-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         const op: PendingOfflineOp = {
           id: opId,
           kind: 'pay_merchant',
@@ -642,9 +726,13 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
           ...params,
           useOfflinePocket: state.connectionMode !== 'online' || Boolean(params.viaUssd),
         });
-        if (!res.ok) return { ok: false, message: res.message };
+        if (!res.ok) return { ok: false, locked: res.locked, message: res.message };
         applyServerSnapshot(res, undefined, false);
-        return { ok: true, transaction: res.transaction };
+        return {
+          ok: true,
+          transaction: res.transaction,
+          receiptCode: res.receiptCode || res.transaction?.receiptCode,
+        };
       } catch {
         return { ok: false, message: 'Não foi possível concluir o pagamento agora.' };
       }
@@ -664,12 +752,13 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
       if (!state.token) return { ok: false, message: 'Entra na tua conta primeiro.' };
       try {
         const res = await kaiuApi.agentOp(state.token, params);
-        if (!res.ok) return { ok: false, message: res.message };
+        if (!res.ok) return { ok: false, locked: res.locked, message: res.message };
         applyServerSnapshot(res, undefined, false);
         return {
           ok: true,
           transaction: res.transaction,
           pickupCode: res.pickupCode,
+          receiptCode: res.receiptCode || res.transaction?.receiptCode,
         };
       } catch {
         return { ok: false, message: 'Sem ligação para falar com o agente agora.' };
@@ -718,17 +807,32 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
       if (!state.token) return { ok: false, message: 'Entra na tua conta primeiro.' };
       try {
         const res = await kaiuApi.payGroup(state.token, groupId, pin, viaUssd);
-        if (!res.ok) return { ok: false, message: res.message };
+        if (!res.ok) return { ok: false, locked: res.locked, message: res.message };
         applyServerSnapshot(res, undefined, false);
         return {
           ok: true,
           payoutRecipientName: res.payoutRecipientName,
+          receiptCode: res.receiptCode,
         };
       } catch {
         return { ok: false, message: 'Não foi possível pagar a cota agora.' };
       }
     },
     [state.token, applyServerSnapshot]
+  );
+
+  const revealVirtualCard = useCallback(
+    async (pin: string): Promise<CardRevealResponse> => {
+      if (!state.token) {
+        return { ok: false, message: 'Entra na tua conta primeiro.' };
+      }
+      try {
+        return await kaiuApi.cardReveal(state.token, pin);
+      } catch {
+        return { ok: false, message: 'Sem ligação para revelar os dados do cartão.' };
+      }
+    },
+    [state.token]
   );
 
   const topUpVirtualCard = useCallback(
@@ -773,7 +877,6 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
 
   const setCardTheme = useCallback(
     async (theme: CardTheme) => {
-      // Optimistic instant color switch
       setState((prev) => ({
         ...prev,
         virtualCard: {
@@ -797,6 +900,7 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
     syncing,
     syncNow,
     checkPhone,
+    verifyReceipt,
     registerAccount,
     loginAccount,
     unlockWithPin,
@@ -812,6 +916,7 @@ export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
     payKixikilaContribution,
     createKixikilaGroup,
     joinKixikilaGroup,
+    revealVirtualCard,
     topUpVirtualCard,
     spendVirtualCard,
     toggleFreezeCard,

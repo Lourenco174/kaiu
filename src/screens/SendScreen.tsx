@@ -40,7 +40,7 @@ interface SendScreenProps {
   onCelebrate: (c: KaiuCelebration) => void;
 }
 
-const QUICK_AMOUNTS = [1000, 2500, 5000, 10000];
+const QUICK_AMOUNTS = [50, 500, 2000, 5000];
 
 export const SendScreen: React.FC<SendScreenProps> = ({
   state,
@@ -138,8 +138,8 @@ export const SendScreen: React.FC<SendScreenProps> = ({
   };
 
   const continueToConfirm = () => {
-    if (numericAmount < 100) {
-      setError('O valor mínimo para enviar é 100 Kz.');
+    if (numericAmount < 10) {
+      setError('O valor mínimo para enviar é 10 Kz.');
       return;
     }
     if (numericAmount > availableBalance) {
@@ -175,7 +175,8 @@ export const SendScreen: React.FC<SendScreenProps> = ({
       recipientLabel: `Enviado para ${finalName}`,
       subDetail: res.recipientRegistered === false
         ? `${recipientPhone} • Fica guardado até abrir conta KAIU`
-        : `${recipientPhone} • Taxa 0 Kz`,
+        : `${recipientPhone} • Taxa 0 Kz (Promoção)`,
+      receiptCode: res.receiptCode,
       isOffline: useOfflinePocket || state.connectionMode !== 'online',
       voiceText: `KAIU! Enviou ${formatKzNumber(numericAmount)} Kwanzas para ${finalName}.`,
     });
@@ -487,7 +488,7 @@ export const SendScreen: React.FC<SendScreenProps> = ({
         </div>
         <div className="flex items-center justify-between border-t border-[#F0ECE2] pt-3">
           <span className="text-[#5A6056]">Taxa KAIU</span>
-          <span className="font-bold text-[#0B6B3A]">Grátis (0 Kz)</span>
+          <span className="font-bold text-[#0B6B3A]">0 Kz (Promoção • normal 0,5%)</span>
         </div>
         <div className="flex items-center justify-between border-t border-[#F0ECE2] pt-3">
           <span className="text-[#5A6056]">Origem</span>

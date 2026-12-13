@@ -1,5 +1,14 @@
 import crypto from 'node:crypto';
 import { get, put } from '@vercel/blob';
+import { metric } from '@vercel/functions';
+import {
+  FEE_SCHEDULE,
+  KYC_TIERS,
+  KycTierId,
+  PIN_LOCKOUT_MS,
+  PIN_MAX_ATTEMPTS,
+  todayDateKey,
+} from './policy.js';
 
 export type CardTheme = 'emerald' | 'obsidian' | 'sage';
 
@@ -30,23 +39,46 @@ export interface StoredTransaction {
   title: string;
   subtitle: string;
   amountKz: number;
+  feeKz?: number;
   amountUsd?: number;
   createdAt: string;
   isOffline: boolean;
   viaUssd?: boolean;
   source: 'principal' | 'offline_pocket' | 'virtual_card';
   pickupCode?: string;
+  receiptCode?: string;
+}
+
+export interface StoredReceipt {
+  code: string;
+  type: StoredTransaction['type'];
+  amountKz: number;
+  feeKz: number;
+  senderMasked: string;
+  recipientMasked: string;
+  status: 'CONFIRMADO';
+  createdAt: string;
+  isOffline: boolean;
+  note?: string;
 }
 
 export interface StoredAccount {
-  digits: string; // 9 local Angolan digits e.g. 923000000
-  phone: string; // +244 923 000 000
+  digits: string;
+  phone: string;
   name: string;
-  registered: boolean; // false if created by an incoming transfer before user signs up
+  registered: boolean;
   pinSalt: string;
   pinHash: string;
   balanceKz: number;
   offlineBalanceKz: number;
+  kycTier?: KycTierId;
+  dailyOutflowDate?: string;
+  dailyOutflowKz?: number;
+  failedPinAttempts?: number;
+  pinLockedUntil?: string | null;
+  lastSecurityAlert?: string | null;
+  processedOfflineIds?: string[];
+  cardRevealAudit?: Array<{ at: string; ipHash: string }>;
   virtualCard: StoredVirtualCard;
   transactions: StoredTransaction[];
   createdAt: string;
@@ -206,6 +238,13 @@ export function getInitials(name: string): string {
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
+export function maskDisplayName(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'Cliente KAIU';
+  if (parts.length === 1) return parts[0];
+  return `${parts[0]} ${parts[parts.length - 1][0].toUpperCase()}.`;
+}
+
 export function hashPin(pin: string, salt?: string): { salt: string; hash: string } {
   const usedSalt = salt || crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(pin, usedSalt, 32).toString('hex');
@@ -218,6 +257,106 @@ export function verifyPin(pin: string, salt: string, expectedHash: string): bool
   const expected = Buffer.from(expectedHash, 'hex');
   if (candidate.length !== expected.length) return false;
   return crypto.timingSafeEqual(candidate, expected);
+}
+
+export async function assertAndVerifyPin(
+  account: StoredAccount,
+  pin: string,
+  options?: { neutralInvalidMessage?: boolean }
+): Promise<
+  | { ok: true }
+  | { ok: false; status: number; message: string; locked?: boolean; retryAfterSeconds?: number }
+> {
+  const now = Date.now();
+  if (account.pinLockedUntil) {
+    const unlockAt = new Date(account.pinLockedUntil).getTime();
+    if (unlockAt > now) {
+      const remainingSec = Math.max(1, Math.ceil((unlockAt - now) / 1000));
+      const remainingMin = Math.max(1, Math.ceil(remainingSec / 60));
+      return {
+        ok: false,
+        status: 429,
+        locked: true,
+        retryAfterSeconds: remainingSec,
+        message: `Conta temporariamente bloqueada após ${PIN_MAX_ATTEMPTS} PINs errados. Tenta outra vez dentro de ${remainingMin} min.`,
+      };
+    }
+    // Cooldown expired cleanly
+    account.pinLockedUntil = null;
+    account.failedPinAttempts = 0;
+  }
+
+  if (!/^\d{4}$/.test(pin) || !verifyPin(pin, account.pinSalt, account.pinHash)) {
+    const attempts = (account.failedPinAttempts || 0) + 1;
+    account.failedPinAttempts = attempts;
+
+    if (attempts >= PIN_MAX_ATTEMPTS) {
+      const untilIso = new Date(now + PIN_LOCKOUT_MS).toISOString();
+      account.pinLockedUntil = untilIso;
+      account.lastSecurityAlert = `Alerta SMS enviado para ${account.phone}: 5 tentativas de PIN errado bloqueadas por 15 minutos.`;
+      await saveAccount(account);
+      metric('kaiu.security.pin_lockout', 1, { outcome: 'locked' });
+      return {
+        ok: false,
+        status: 429,
+        locked: true,
+        retryAfterSeconds: Math.ceil(PIN_LOCKOUT_MS / 1000),
+        message: `PIN bloqueado por 15 minutos após ${PIN_MAX_ATTEMPTS} tentativas erradas. Enviámos um aviso de segurança por SMS.`,
+      };
+    }
+
+    await saveAccount(account);
+    const remaining = PIN_MAX_ATTEMPTS - attempts;
+    metric('kaiu.security.pin_failed', 1, { outcome: 'wrong_pin' });
+    return {
+      ok: false,
+      status: 401,
+      message: options?.neutralInvalidMessage
+        ? 'Número ou PIN incorrecto. Verifica os dados ou cria uma nova conta.'
+        : `PIN errado. Tens mais ${remaining} tentativa${remaining === 1 ? '' : 's'} antes do bloqueio de 15 minutos.`,
+    };
+  }
+
+  // Valid PIN — reset counter if needed
+  if ((account.failedPinAttempts || 0) > 0 || account.pinLockedUntil) {
+    account.failedPinAttempts = 0;
+    account.pinLockedUntil = null;
+    await saveAccount(account);
+  }
+  return { ok: true };
+}
+
+export function checkAndConsumeDailyOutflow(
+  account: StoredAccount,
+  outflowKz: number
+): { ok: true } | { ok: false; message: string } {
+  const tierId: KycTierId = account.kycTier || 'tier_1';
+  const tier = KYC_TIERS[tierId];
+  const today = todayDateKey();
+
+  if (account.dailyOutflowDate !== today) {
+    account.dailyOutflowDate = today;
+    account.dailyOutflowKz = 0;
+  }
+
+  if (outflowKz > tier.singleTxLimitKz) {
+    return {
+      ok: false,
+      message: `O limite por operação no ${tier.label} é ${tier.singleTxLimitKz.toLocaleString('pt-PT').replace(/,/g, '.')} Kz.`,
+    };
+  }
+
+  const used = account.dailyOutflowKz || 0;
+  if (used + outflowKz > tier.dailyOutflowLimitKz) {
+    const remaining = Math.max(0, tier.dailyOutflowLimitKz - used);
+    return {
+      ok: false,
+      message: `Atingiste o limite diário do ${tier.label}. Ainda podes movimentar ${remaining.toLocaleString('pt-PT').replace(/,/g, '.')} Kz hoje.`,
+    };
+  }
+
+  account.dailyOutflowKz = used + outflowKz;
+  return { ok: true };
 }
 
 export function issueSessionToken(digits: string): string {
@@ -261,9 +400,9 @@ export function verifySessionToken(request: Request): string | null {
 }
 
 export function generateVirtualCard(name: string): StoredVirtualCard {
-  const rand4 = () => Math.floor(1000 + Math.random() * 9000).toString();
+  const rand4 = () => crypto.randomInt(1000, 9999).toString();
   const last4 = rand4();
-  const cvv = Math.floor(100 + Math.random() * 900).toString();
+  const cvv = crypto.randomInt(100, 999).toString();
   return {
     balanceUsd: 0,
     cardholder: name.trim().toUpperCase().slice(0, 26) || 'CLIENTE KAIU',
@@ -278,7 +417,7 @@ export function generateVirtualCard(name: string): StoredVirtualCard {
 }
 
 export function generatePickupCode(): string {
-  const n = Math.floor(100000 + Math.random() * 900000).toString();
+  const n = crypto.randomInt(100000, 999999).toString();
   return `${n.slice(0, 3)} ${n.slice(3)}`;
 }
 
@@ -286,9 +425,20 @@ export function generateInviteCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let code = '';
   for (let i = 0; i < 4; i++) {
-    code += chars[Math.floor(Math.random() * chars.length)];
+    code += chars[crypto.randomInt(0, chars.length)];
   }
   return `KX-${code}`;
+}
+
+export function generateReceiptCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let p1 = '';
+  let p2 = '';
+  for (let i = 0; i < 4; i++) {
+    p1 += chars[crypto.randomInt(0, chars.length)];
+    p2 += chars[crypto.randomInt(0, chars.length)];
+  }
+  return `KAIU-${p1}-${p2}`;
 }
 
 async function readJsonBlob<T>(pathname: string): Promise<T | null> {
@@ -321,6 +471,22 @@ export async function getAccount(digits: string): Promise<StoredAccount | null> 
 export async function saveAccount(account: StoredAccount): Promise<void> {
   account.updatedAt = new Date().toISOString();
   await writeJsonBlob(`${PREFIX}/users/${account.digits}.json`, account);
+}
+
+export async function saveReceipt(receipt: StoredReceipt): Promise<void> {
+  const normalized = receipt.code.trim().toUpperCase();
+  await writeJsonBlob(`${PREFIX}/receipts/${normalized}.json`, {
+    ...receipt,
+    code: normalized,
+  });
+}
+
+export async function getReceipt(code: string): Promise<StoredReceipt | null> {
+  const normalized = code.trim().toUpperCase();
+  if (!/^KAIU-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(normalized)) {
+    return null;
+  }
+  return readJsonBlob<StoredReceipt>(`${PREFIX}/receipts/${normalized}.json`);
 }
 
 export async function getDirectory(): Promise<DirectoryDoc> {
@@ -364,7 +530,14 @@ export async function getUserGroups(digits: string): Promise<StoredKixikilaGroup
   return results.filter((g): g is StoredKixikilaGroup => g !== null);
 }
 
+// P0 SECURITY: NEVER send numberFull or cvv in normal account responses!
 export function sanitizeAccountForClient(account: StoredAccount) {
+  const tierId: KycTierId = account.kycTier || 'tier_1';
+  const tier = KYC_TIERS[tierId];
+  const today = todayDateKey();
+  const dailyOutflowKz =
+    account.dailyOutflowDate === today ? account.dailyOutflowKz || 0 : 0;
+
   return {
     name: account.name,
     phone: account.phone,
@@ -372,7 +545,23 @@ export function sanitizeAccountForClient(account: StoredAccount) {
     balanceKz: account.balanceKz,
     offlineBalanceKz: account.offlineBalanceKz,
     onboarded: true,
-    virtualCard: account.virtualCard,
+    kycTier: tierId,
+    kycTierLabel: tier.label,
+    dailyOutflowKz,
+    dailyLimitKz: tier.dailyOutflowLimitKz,
+    singleTxLimitKz: tier.singleTxLimitKz,
+    maxBalanceKz: tier.maxBalanceKz,
+    lastSecurityAlert: account.lastSecurityAlert || null,
+    feeSchedule: FEE_SCHEDULE,
+    virtualCard: {
+      balanceUsd: account.virtualCard.balanceUsd,
+      cardholder: account.virtualCard.cardholder,
+      last4: account.virtualCard.last4,
+      expiry: account.virtualCard.expiry,
+      frozen: account.virtualCard.frozen,
+      exchangeRateKzPerUsd: account.virtualCard.exchangeRateKzPerUsd,
+      theme: account.virtualCard.theme || 'emerald',
+    },
     transactions: account.transactions,
   };
 }

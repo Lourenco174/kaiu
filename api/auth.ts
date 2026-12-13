@@ -1,5 +1,7 @@
 import { metric } from '@vercel/functions';
+import { checkRateLimit } from './_lib/ratelimit.js';
 import {
+  assertAndVerifyPin,
   extractLocalDigits,
   formatAngolanPhone,
   generateVirtualCard,
@@ -12,10 +14,7 @@ import {
   jsonResponse,
   sanitizeAccountForClient,
   saveAccount,
-  STATIC_AGENTS,
-  STATIC_MERCHANTS,
   upsertDirectoryUser,
-  verifyPin,
   verifySessionToken,
 } from './_lib/store.js';
 
@@ -28,7 +27,25 @@ export async function POST(request: Request): Promise<Response> {
     const action = String(body.action || '');
     actionName = action || 'unknown';
 
+    // P0 #4: Public phone check NEVER enumerates existence, first name, or pending balance!
     if (action === 'check_phone') {
+      const rl = await checkRateLimit({
+        request,
+        bucket: 'auth_check_phone',
+        maxRequests: 10,
+        windowMs: 10 * 60 * 1000,
+      });
+      if (!rl.allowed) {
+        metric('kaiu.security.rate_limit', 1, { bucket: 'auth_check_phone' });
+        return jsonResponse(
+          {
+            ok: false,
+            message: 'Muitas tentativas seguidas. Aguarda alguns minutos e tenta outra vez.',
+          },
+          429
+        );
+      }
+
       const digits = extractLocalDigits(String(body.phone || ''));
       if (digits.length !== 9 || !digits.startsWith('9')) {
         return jsonResponse(
@@ -39,30 +56,32 @@ export async function POST(request: Request): Promise<Response> {
           400
         );
       }
-      const [existing, dir] = await Promise.all([
-        getAccount(digits),
-        getDirectory(),
-      ]);
-      const inDirectory = dir.users.find((u) => u.digits === digits);
-      if ((existing && existing.registered) || inDirectory) {
-        const displayName = existing?.name || inDirectory?.name || '';
-        return jsonResponse({
-          ok: true,
-          exists: true,
-          firstName: displayName.split(' ')[0],
-          phone: existing?.phone || inDirectory?.phone || formatAngolanPhone(digits),
-        });
-      }
+
+      // Only validates phone format cleanly without leaking account existence, name, or balance.
       return jsonResponse({
         ok: true,
-        exists: false,
-        hasPendingBalance: Boolean(existing && existing.balanceKz > 0),
-        pendingBalanceKz: existing ? existing.balanceKz : 0,
         phone: formatAngolanPhone(digits),
       });
     }
 
     if (action === 'register') {
+      const rl = await checkRateLimit({
+        request,
+        bucket: 'auth_register',
+        maxRequests: 6,
+        windowMs: 30 * 60 * 1000,
+      });
+      if (!rl.allowed) {
+        metric('kaiu.security.rate_limit', 1, { bucket: 'auth_register' });
+        return jsonResponse(
+          {
+            ok: false,
+            message: 'Muitas tentativas de registo seguidas. Tenta mais tarde.',
+          },
+          429
+        );
+      }
+
       const digits = extractLocalDigits(String(body.phone || ''));
       const name = String(body.name || '').trim();
       const pin = String(body.pin || '').trim();
@@ -101,7 +120,7 @@ export async function POST(request: Request): Promise<Response> {
             ok: false,
             code: 'ACCOUNT_EXISTS',
             message:
-              'Este número já está cadastrado na KAIU. Não é possível registar duas vezes — entra com o teu PIN.',
+              'Este número já está cadastrado na KAIU. Entra com o teu PIN em vez de criar nova conta.',
           },
           409
         );
@@ -111,7 +130,6 @@ export async function POST(request: Request): Promise<Response> {
       const phone = formatAngolanPhone(digits);
       const now = new Date().toISOString();
 
-      // If another phone already sent money to this number before signup, preserve that balance & history!
       const account = existing
         ? {
             ...existing,
@@ -120,6 +138,10 @@ export async function POST(request: Request): Promise<Response> {
             registered: true,
             pinSalt: salt,
             pinHash: hash,
+            kycTier: 'tier_1' as const,
+            failedPinAttempts: 0,
+            pinLockedUntil: null,
+            processedOfflineIds: existing.processedOfflineIds || [],
             virtualCard: {
               ...existing.virtualCard,
               cardholder: name.toUpperCase().slice(0, 26),
@@ -135,6 +157,11 @@ export async function POST(request: Request): Promise<Response> {
             pinHash: hash,
             balanceKz: 0,
             offlineBalanceKz: 0,
+            kycTier: 'tier_1' as const,
+            failedPinAttempts: 0,
+            pinLockedUntil: null,
+            processedOfflineIds: [],
+            cardRevealAudit: [],
             virtualCard: generateVirtualCard(name),
             transactions: [],
             createdAt: now,
@@ -168,18 +195,33 @@ export async function POST(request: Request): Promise<Response> {
             initials: u.initials,
           })),
         groups,
-        agents: STATIC_AGENTS,
-        merchants: STATIC_MERCHANTS,
       });
     }
 
     if (action === 'login') {
+      const rl = await checkRateLimit({
+        request,
+        bucket: 'auth_login',
+        maxRequests: 20,
+        windowMs: 15 * 60 * 1000,
+      });
+      if (!rl.allowed) {
+        metric('kaiu.security.rate_limit', 1, { bucket: 'auth_login' });
+        return jsonResponse(
+          {
+            ok: false,
+            message: 'Muitas tentativas de entrada neste dispositivo. Aguarda 15 minutos.',
+          },
+          429
+        );
+      }
+
       const digits = extractLocalDigits(String(body.phone || ''));
       const pin = String(body.pin || '').trim();
 
-      if (digits.length !== 9) {
+      if (digits.length !== 9 || !digits.startsWith('9')) {
         return jsonResponse(
-          { ok: false, message: 'Escreve os 9 números do teu telemóvel.' },
+          { ok: false, message: 'Escreve um número válido de Angola com 9 dígitos.' },
           400
         );
       }
@@ -192,22 +234,34 @@ export async function POST(request: Request): Promise<Response> {
 
       const account = await getAccount(digits);
       if (!account || !account.registered) {
-        metric('kaiu.auth', 1, { action: 'login', outcome: 'not_found' });
+        metric('kaiu.auth', 1, { action: 'login', outcome: 'invalid' });
+        // Neutral error message so login cannot be used to enumerate accounts
         return jsonResponse(
           {
             ok: false,
-            code: 'NOT_FOUND',
-            message: 'Este número ainda não tem conta KAIU. Cria a tua conta primeiro.',
+            message: 'Número ou PIN incorrecto. Verifica os dados ou cria uma nova conta.',
           },
-          404
+          401
         );
       }
 
-      if (!verifyPin(pin, account.pinSalt, account.pinHash)) {
-        metric('kaiu.auth', 1, { action: 'login', outcome: 'invalid_pin' });
+      // P0 #2: Strict 5-attempt lockout with 15-minute cooldown (neutral message prevents enumeration)
+      const pinCheck = await assertAndVerifyPin(account, pin, {
+        neutralInvalidMessage: true,
+      });
+      if (!pinCheck.ok) {
+        metric('kaiu.auth', 1, {
+          action: 'login',
+          outcome: pinCheck.locked ? 'locked' : 'invalid_pin',
+        });
         return jsonResponse(
-          { ok: false, message: 'PIN errado. Tenta outra vez.' },
-          401
+          {
+            ok: false,
+            locked: Boolean(pinCheck.locked),
+            retryAfterSeconds: pinCheck.retryAfterSeconds,
+            message: pinCheck.message,
+          },
+          pinCheck.status
         );
       }
 
@@ -234,8 +288,6 @@ export async function POST(request: Request): Promise<Response> {
             initials: u.initials,
           })),
         groups,
-        agents: STATIC_AGENTS,
-        merchants: STATIC_MERCHANTS,
       });
     }
 
@@ -253,8 +305,15 @@ export async function POST(request: Request): Promise<Response> {
         );
       }
       const account = await getAccount(digits);
-      if (!account || !verifyPin(currentPin, account.pinSalt, account.pinHash)) {
-        return jsonResponse({ ok: false, message: 'O PIN actual está errado.' }, 401);
+      if (!account) {
+        return jsonResponse({ ok: false, message: 'Conta não encontrada.' }, 404);
+      }
+      const pinCheck = await assertAndVerifyPin(account, currentPin);
+      if (!pinCheck.ok) {
+        return jsonResponse(
+          { ok: false, locked: pinCheck.locked, message: pinCheck.message },
+          pinCheck.status
+        );
       }
       const { salt, hash } = hashPin(newPin);
       account.pinSalt = salt;

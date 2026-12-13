@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, lazy, Suspense } from 'react';
 import {
   Send,
   ScanLine,
@@ -18,7 +18,10 @@ import {
   Plus,
 } from 'lucide-react';
 import { KaiuLogo } from '../components/KaiuLogo';
-import { QrCodeSvg } from '../components/QrCodeSvg';
+
+const LazyQrCodeSvg = lazy(() =>
+  import('../components/QrCodeSvg').then((m) => ({ default: m.QrCodeSvg }))
+);
 import {
   ActionResult,
   ConnectionMode,
@@ -234,7 +237,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             aria-label="Abrir o meu código QR para receber"
             className="shrink-0 bg-[#FFFFFF] rounded-2xl p-2 shadow-sm flex flex-col items-center cursor-pointer active:scale-95 transition-transform"
           >
-            <QrCodeSvg value={myQrUrl} size={68} compact />
+            <Suspense
+              fallback={
+                <div className="w-[68px] h-[68px] rounded-xl bg-[#F7F5EF] animate-pulse" />
+              }
+            >
+              <LazyQrCodeSvg value={myQrUrl} size={68} compact />
+            </Suspense>
             <span className="text-[10px] font-bold text-[#131711] mt-1 leading-none">
               Receber QR
             </span>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   ArrowLeft,
   Eye,
@@ -11,15 +11,19 @@ import {
   ShoppingBag,
   Tv,
   Megaphone,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import { ActionResult, CardTheme, KaiuCelebration, KaiuState } from '../types/kaiu';
+import { CardRevealResponse } from '../services/api';
 import { KaiuLogo } from '../components/KaiuLogo';
+import { PinModal } from '../components/PinModal';
 import { formatKz, formatUsd } from '../utils/format';
 
 interface VirtualCardScreenProps {
   state: KaiuState;
   onBack: () => void;
+  onRevealCard: (pin: string) => Promise<CardRevealResponse>;
   onTopUp: (amountUsd: number) => Promise<ActionResult>;
   onSpend: (merchant: string, amountUsd: number) => Promise<ActionResult>;
   onToggleFreeze: () => Promise<void>;
@@ -148,13 +152,19 @@ const ContactlessSvg: React.FC<{ color: string }> = ({ color }) => (
 export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
   state,
   onBack,
+  onRevealCard,
   onTopUp,
   onSpend,
   onToggleFreeze,
   onSelectTheme,
   onCelebrate,
 }) => {
-  const [revealNumber, setRevealNumber] = useState(false);
+  // P0 #3: Ephemeral in-memory only PAN/CVV with automatic 30s wipe
+  const [revealed, setRevealed] = useState<{ numberFull: string; cvv: string } | null>(null);
+  const [secondsLeft, setSecondsLeft] = useState(0);
+  const [revealPinOpen, setRevealPinOpen] = useState(false);
+  const [copyAfterReveal, setCopyAfterReveal] = useState(false);
+
   const [copied, setCopied] = useState(false);
   const [topUpOpen, setTopUpOpen] = useState(false);
   const [topUpUsd, setTopUpUsd] = useState(10);
@@ -168,14 +178,72 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
   const maskedNumber = `4532  ••••  ••••  ${card.last4}`;
   const approxBalanceKz = Math.round(card.balanceUsd * card.exchangeRateKzPerUsd);
 
-  const handleCopy = () => {
+  // Auto-wipe revealed PAN/CVV after countdown or when leaving screen
+  useEffect(() => {
+    if (!revealed || secondsLeft <= 0) return;
+    const timer = window.setInterval(() => {
+      setSecondsLeft((prev) => {
+        if (prev <= 1) {
+          setRevealed(null);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [revealed, secondsLeft]);
+
+  useEffect(() => {
+    return () => {
+      setRevealed(null);
+    };
+  }, []);
+
+  const copyCardNumber = (numberFull: string) => {
     try {
-      navigator.clipboard?.writeText(card.numberFull.replace(/\s/g, ''));
+      navigator.clipboard?.writeText(numberFull.replace(/\s/g, ''));
     } catch {
       // ignore
     }
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1800);
+  };
+
+  const handleToggleReveal = () => {
+    if (revealed) {
+      setRevealed(null);
+      setSecondsLeft(0);
+      return;
+    }
+    setCopyAfterReveal(false);
+    setRevealPinOpen(true);
+  };
+
+  const handleCopyClick = () => {
+    if (revealed) {
+      copyCardNumber(revealed.numberFull);
+      return;
+    }
+    setCopyAfterReveal(true);
+    setRevealPinOpen(true);
+  };
+
+  const handleRevealPinSubmit = async (pin: string) => {
+    const res = await onRevealCard(pin);
+    if (!res.ok || !res.numberFull || !res.cvv) {
+      return {
+        ok: false,
+        message: res.message || 'Não foi possível revelar os dados do cartão.',
+      };
+    }
+    setRevealPinOpen(false);
+    setRevealed({ numberFull: res.numberFull, cvv: res.cvv });
+    setSecondsLeft(res.expiresInSeconds || 30);
+    if (copyAfterReveal) {
+      copyCardNumber(res.numberFull);
+      setCopyAfterReveal(false);
+    }
+    return { ok: true };
   };
 
   const handleConfirmTopUp = async () => {
@@ -262,7 +330,6 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
           border: `1.5px solid ${card.frozen ? 'rgba(255,255,255,0.12)' : theme.cardBorder}`,
         }}
       >
-        {/* Flat Google Wallet Material You tonal curves */}
         {!card.frozen ? (
           <svg
             viewBox="0 0 520 328"
@@ -325,7 +392,7 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
             className="font-mono font-bold text-[17px] sm:text-[18px] tracking-[0.14em] tabular-nums"
             style={{ color: card.frozen ? '#F7F5EF' : theme.numberColor }}
           >
-            {revealNumber ? card.numberFull : maskedNumber}
+            {revealed ? revealed.numberFull : maskedNumber}
           </p>
         </div>
 
@@ -372,12 +439,32 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
                 className="font-display font-bold text-xs"
                 style={{ color: card.frozen ? '#F7F5EF' : theme.metaValueColor }}
               >
-                {revealNumber ? card.cvv : '•••'}
+                {revealed ? revealed.cvv : '•••'}
               </p>
             </div>
           </div>
         </div>
       </div>
+
+      {/* Ephemeral reveal security timer */}
+      {revealed ? (
+        <div className="rounded-2xl bg-[#FFF5D6] border border-[#FFC531] px-4 py-2.5 flex items-center justify-between gap-2 text-xs font-bold text-[#131711]">
+          <span className="inline-flex items-center gap-1.5">
+            <ShieldCheck className="w-4 h-4 text-[#0B6B3A] shrink-0" />
+            <span>Dados protegidos • Escondem em {secondsLeft}s</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setRevealed(null);
+              setSecondsLeft(0);
+            }}
+            className="text-[#0B6B3A] underline cursor-pointer shrink-0"
+          >
+            Esconder já
+          </button>
+        </div>
+      ) : null}
 
       {/* 3-Color Card Theme Picker */}
       <div className="rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] px-4 py-3 flex items-center justify-between gap-2">
@@ -434,22 +521,22 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
       <div className="grid grid-cols-3 gap-2.5">
         <button
           type="button"
-          onClick={() => setRevealNumber((v) => !v)}
+          onClick={handleToggleReveal}
           className="min-h-[60px] rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] p-2.5 flex flex-col items-center justify-center gap-1 cursor-pointer"
         >
-          {revealNumber ? (
+          {revealed ? (
             <EyeOff className="w-5 h-5 text-[#0B6B3A]" />
           ) : (
             <Eye className="w-5 h-5 text-[#0B6B3A]" />
           )}
           <span className="text-xs font-bold text-[#131711]">
-            {revealNumber ? 'Esconder' : 'Ver dados'}
+            {revealed ? 'Esconder' : 'Ver c/ PIN'}
           </span>
         </button>
 
         <button
           type="button"
-          onClick={handleCopy}
+          onClick={handleCopyClick}
           className="min-h-[60px] rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] p-2.5 flex flex-col items-center justify-center gap-1 cursor-pointer"
         >
           {copied ? (
@@ -464,7 +551,11 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
 
         <button
           type="button"
-          onClick={() => void onToggleFreeze()}
+          onClick={() => {
+            setRevealed(null);
+            setSecondsLeft(0);
+            void onToggleFreeze();
+          }}
           className="min-h-[60px] rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] p-2.5 flex flex-col items-center justify-center gap-1 cursor-pointer"
         >
           {card.frozen ? (
@@ -581,6 +672,19 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
           </div>
         </div>
       ) : null}
+
+      {/* P0 #3: PIN-gated modal to reveal card PAN & CVV */}
+      <PinModal
+        open={revealPinOpen}
+        title="Revelar dados do cartão"
+        summaryLine="Número completo e CVV ficam visíveis por 30 segundos"
+        amountLabel={`Cartão •••• ${card.last4}`}
+        onSubmitPin={handleRevealPinSubmit}
+        onCancel={() => {
+          setRevealPinOpen(false);
+          setCopyAfterReveal(false);
+        }}
+      />
     </div>
   );
 };

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Volume2, WifiOff, Check } from 'lucide-react';
+import { Volume2, WifiOff, Check, ShieldCheck, Copy } from 'lucide-react';
 import { KaiuCelebration } from '../types/kaiu';
 import { playKaiuChime, speakKaiuConfirmation } from '../utils/audio';
 
@@ -13,6 +13,7 @@ export const KaiuSuccessScreen: React.FC<KaiuSuccessScreenProps> = ({
   onClose,
 }) => {
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const [copiedReceipt, setCopiedReceipt] = useState(false);
 
   useEffect(() => {
     if (!celebration) return;
@@ -120,6 +121,41 @@ export const KaiuSuccessScreen: React.FC<KaiuSuccessScreenProps> = ({
               <p className="font-display font-extrabold text-3xl tracking-widest text-[#F7F5EF] tabular-nums mt-1">
                 {celebration.pickupCode}
               </p>
+            </div>
+          ) : null}
+
+          {celebration.receiptCode ? (
+            <div className="mt-4 w-full bg-[#08502B] border border-[#F7F5EF]/20 rounded-2xl p-3.5 flex items-center justify-between gap-2 text-left">
+              <div className="min-w-0">
+                <p className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider font-bold text-[#FFC531]">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  Comprovativo verificável
+                </p>
+                <p className="font-mono font-extrabold text-sm tracking-wider text-[#F7F5EF] mt-0.5">
+                  {celebration.receiptCode}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const origin =
+                    typeof window !== 'undefined'
+                      ? window.location.origin
+                      : 'https://kaiu-seven.vercel.app';
+                  const verifyUrl = `${origin}/?verify=${encodeURIComponent(celebration.receiptCode || '')}`;
+                  try {
+                    navigator.clipboard?.writeText(verifyUrl);
+                  } catch {
+                    // ignore
+                  }
+                  setCopiedReceipt(true);
+                  window.setTimeout(() => setCopiedReceipt(false), 2000);
+                }}
+                className="px-3 py-2 rounded-full bg-[#FFC531] text-[#131711] text-[11px] font-display font-extrabold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+              >
+                {copiedReceipt ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedReceipt ? 'Link copiado' : 'Copiar link'}</span>
+              </button>
             </div>
           ) : null}
 

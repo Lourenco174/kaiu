@@ -8,25 +8,23 @@ import {
   Store,
   CheckCircle2,
   Loader2,
-  Wallet,
   X,
+  ShieldCheck,
 } from 'lucide-react';
 import { KaiuLogo } from '../components/KaiuLogo';
 import { AngolaFlag, MulembaPatternBg } from '../components/AngolaVisuals';
 import { ActionResult } from '../types/kaiu';
-import { extractLocalDigits, formatKz, normalizeAngolanPhone } from '../utils/format';
+import { extractLocalDigits, normalizeAngolanPhone } from '../utils/format';
 
 interface OnboardingScreenProps {
   onCheckPhone: (phone: string) => Promise<{
     ok: boolean;
-    exists?: boolean;
-    firstName?: string;
-    hasPendingBalance?: boolean;
-    pendingBalanceKz?: number;
+    phone?: string;
     message?: string;
   }>;
   onRegister: (phone: string, name: string, pin: string) => Promise<ActionResult>;
   onLogin: (phone: string, pin: string) => Promise<ActionResult>;
+  onOpenVerify: () => void;
   onSuccess: () => void;
 }
 
@@ -69,20 +67,20 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   onCheckPhone,
   onRegister,
   onLogin,
+  onOpenVerify,
   onSuccess,
 }) => {
   type ViewStep = 'login' | 'register_phone' | 'name' | 'pin' | 'guide';
 
   const [step, setStep] = useState<ViewStep>('login');
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [guideIdx, setGuideIdx] = useState(0);
   const [phoneInput, setPhoneInput] = useState('');
-  const [accountExists, setAccountExists] = useState(false);
-  const [existingFirstName, setExistingFirstName] = useState('');
-  const [pendingBalanceKz, setPendingBalanceKz] = useState(0);
   const [name, setName] = useState('');
   const [pin, setPin] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [isLockedError, setIsLockedError] = useState(false);
   const [duplicateBlocked, setDuplicateBlocked] = useState(false);
   const [ussdInfoOpen, setUssdInfoOpen] = useState(false);
 
@@ -95,9 +93,10 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
     return digits;
   };
 
-  // Smart continue from main Login screen (detects login vs new registration)
+  // P0 #4: Non-enumerating login continuation — validates phone format cleanly and proceeds to PIN
   const handleContinueLogin = async () => {
     setDuplicateBlocked(false);
+    setIsLockedError(false);
     const digits = validateDigits(phoneInput);
     if (!digits) return;
 
@@ -106,21 +105,12 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
     try {
       const res = await onCheckPhone(digits);
       if (!res.ok) {
-        setError(res.message || 'Não foi possível verificar o número agora.');
+        setError(res.message || 'Não foi possível validar o número agora.');
         return;
       }
-      if (res.exists) {
-        setAccountExists(true);
-        setExistingFirstName(res.firstName || '');
-        setPendingBalanceKz(0);
-        setPin('');
-        setStep('pin');
-      } else {
-        setAccountExists(false);
-        setExistingFirstName('');
-        setPendingBalanceKz(res.pendingBalanceKz || 0);
-        setStep('name');
-      }
+      setAuthMode('login');
+      setPin('');
+      setStep('pin');
     } catch {
       setError('Sem ligação à internet. Verifica a tua rede e tenta outra vez.');
     } finally {
@@ -128,20 +118,23 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
     }
   };
 
-  // Explicit "Criar conta só com +244" flow — STRICTLY blocks already registered numbers
+  // Explicit "Criar conta só com +244" flow (server enforces 409 ACCOUNT_EXISTS on submit)
   const handleStartRegister = async () => {
     setError('');
     setDuplicateBlocked(false);
+    setIsLockedError(false);
     const digits = extractLocalDigits(phoneInput);
     if (digits.length === 0) {
+      setAuthMode('register');
       setStep('register_phone');
       return;
     }
-    await handleRegisterPhoneCheck();
+    await handleRegisterPhoneContinue();
   };
 
-  const handleRegisterPhoneCheck = async () => {
+  const handleRegisterPhoneContinue = async () => {
     setDuplicateBlocked(false);
+    setIsLockedError(false);
     const digits = validateDigits(phoneInput);
     if (!digits) return;
 
@@ -150,21 +143,10 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
     try {
       const res = await onCheckPhone(digits);
       if (!res.ok) {
-        setError(res.message || 'Não foi possível verificar o número agora.');
+        setError(res.message || 'Não foi possível validar o número agora.');
         return;
       }
-      if (res.exists) {
-        setAccountExists(true);
-        setExistingFirstName(res.firstName || '');
-        setDuplicateBlocked(true);
-        setError(
-          'Este número já está cadastrado na KAIU. O mesmo número não pode ser registado duas vezes.'
-        );
-        return;
-      }
-      setAccountExists(false);
-      setExistingFirstName('');
-      setPendingBalanceKz(res.pendingBalanceKz || 0);
+      setAuthMode('register');
       setStep('name');
     } catch {
       setError('Sem ligação à internet. Tenta outra vez.');
@@ -179,6 +161,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
       return;
     }
     setError('');
+    setDuplicateBlocked(false);
     setPin('');
     setStep('pin');
   };
@@ -186,6 +169,8 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   const handlePinKey = async (k: string) => {
     if (busy) return;
     setError('');
+    setDuplicateBlocked(false);
+    setIsLockedError(false);
     if (k === 'back') {
       setPin((prev) => prev.slice(0, -1));
       return;
@@ -198,13 +183,20 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
       setBusy(true);
       const formattedPhone = normalizeAngolanPhone(phoneInput);
       try {
-        const res = accountExists
-          ? await onLogin(formattedPhone, next)
-          : await onRegister(formattedPhone, name.trim(), next);
+        const res =
+          authMode === 'login'
+            ? await onLogin(formattedPhone, next)
+            : await onRegister(formattedPhone, name.trim(), next);
 
         if (!res.ok) {
-          setError(res.message || 'Verifica os teus dados e tenta outra vez.');
           setPin('');
+          if (res.code === 'ACCOUNT_EXISTS') {
+            setDuplicateBlocked(true);
+          }
+          if (res.locked) {
+            setIsLockedError(true);
+          }
+          setError(res.message || 'Verifica os teus dados e tenta outra vez.');
           return;
         }
         onSuccess();
@@ -296,7 +288,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
     );
   }
 
-  // OPTION 2 LOGIN: "Mulemba Split Hero" (also handles dedicated new-account phone step)
+  // OPTION 2 LOGIN: "Mulemba Split Hero"
   if (step === 'login' || step === 'register_phone') {
     const isRegisterOnly = step === 'register_phone';
 
@@ -392,26 +384,11 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
               </span>
             </div>
 
-            {/* Validation / duplicate error message */}
             {error ? (
-              <div className="rounded-2xl bg-[#FDECE9] border border-[#C83E2B]/30 p-3.5 space-y-2.5">
+              <div className="rounded-2xl bg-[#FDECE9] border border-[#C83E2B]/30 p-3.5">
                 <p className="text-xs font-semibold text-[#C83E2B] leading-relaxed">
                   {error}
                 </p>
-                {duplicateBlocked ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setError('');
-                      setDuplicateBlocked(false);
-                      setPin('');
-                      setStep('pin');
-                    }}
-                    className="w-full min-h-[44px] rounded-full bg-[#0B6B3A] text-[#F7F5EF] font-display font-extrabold text-xs cursor-pointer"
-                  >
-                    Entrar com o meu PIN ({normalizeAngolanPhone(phoneInput)})
-                  </button>
-                ) : null}
               </div>
             ) : null}
 
@@ -421,7 +398,7 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
               disabled={busy}
               onClick={() =>
                 void (isRegisterOnly
-                  ? handleRegisterPhoneCheck()
+                  ? handleRegisterPhoneContinue()
                   : handleContinueLogin())
               }
               className="w-full min-h-[58px] rounded-full bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base flex items-center justify-center gap-2 shadow-xs cursor-pointer disabled:opacity-60"
@@ -429,11 +406,11 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
               {busy ? (
                 <>
                   <Loader2 className="w-5 h-5 animate-spin" />
-                  <span>A verificar...</span>
+                  <span>A validar...</span>
                 </>
               ) : (
                 <>
-                  <span>{isRegisterOnly ? 'Verificar e criar conta' : 'Continuar'}</span>
+                  <span>{isRegisterOnly ? 'Avançar para criar conta' : 'Continuar'}</span>
                   <ArrowRight className="w-5 h-5" />
                 </>
               )}
@@ -459,26 +436,37 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
             ) : null}
           </div>
 
-          {/* Footer links */}
-          <div className="pt-5 flex items-center justify-center gap-4 text-xs font-semibold text-[#5A6056]">
+          {/* Footer links including public Anti-Fraud Receipt Verifier */}
+          <div className="pt-5 space-y-2.5">
             <button
               type="button"
-              onClick={() => setUssdInfoOpen(true)}
-              className="underline underline-offset-4 hover:text-[#131711] cursor-pointer"
+              onClick={onOpenVerify}
+              className="w-full min-h-[44px] rounded-full bg-[#FFFFFF] border border-[#E5DFD2] text-xs font-bold text-[#0B6B3A] inline-flex items-center justify-center gap-1.5 cursor-pointer"
             >
-              Usar sem rede (*404#)
+              <ShieldCheck className="w-4 h-4" />
+              <span>Verificar comprovativo anti-burla</span>
             </button>
-            <span aria-hidden="true">•</span>
-            <button
-              type="button"
-              onClick={() => {
-                setGuideIdx(0);
-                setStep('guide');
-              }}
-              className="underline underline-offset-4 hover:text-[#131711] cursor-pointer"
-            >
-              Como funciona
-            </button>
+
+            <div className="flex items-center justify-center gap-4 text-xs font-semibold text-[#5A6056]">
+              <button
+                type="button"
+                onClick={() => setUssdInfoOpen(true)}
+                className="underline underline-offset-4 hover:text-[#131711] cursor-pointer"
+              >
+                Usar sem rede (*404#)
+              </button>
+              <span aria-hidden="true">•</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setGuideIdx(0);
+                  setStep('guide');
+                }}
+                className="underline underline-offset-4 hover:text-[#131711] cursor-pointer"
+              >
+                Como funciona
+              </button>
+            </div>
           </div>
         </div>
 
@@ -546,22 +534,6 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
             <div className="w-11" />
           </div>
 
-          {pendingBalanceKz > 0 ? (
-            <div className="mb-5 rounded-2xl bg-[#FFF5D6] border-2 border-[#FFC531] p-4 flex items-center gap-3">
-              <div className="w-11 h-11 rounded-xl bg-[#0B6B3A] text-[#FFC531] flex items-center justify-center shrink-0">
-                <Wallet className="w-6 h-6" />
-              </div>
-              <div>
-                <p className="font-display font-extrabold text-sm text-[#131711]">
-                  Tens {formatKz(pendingBalanceKz)} à tua espera!
-                </p>
-                <p className="text-xs text-[#5A6056]">
-                  Conclui o registo para usar o dinheiro que já caiu neste número.
-                </p>
-              </div>
-            </div>
-          ) : null}
-
           <span className="inline-block text-xs font-bold uppercase tracking-wider text-[#0B6B3A] mb-1">
             Nova conta KAIU
           </span>
@@ -614,6 +586,8 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
   }
 
   // Step: Enter 4-digit PIN (Login or Create Account)
+  const isLoginMode = authMode === 'login';
+
   return (
     <div className="min-h-full bg-[#F7F5EF] flex flex-col justify-between p-6">
       <div>
@@ -624,7 +598,9 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
             onClick={() => {
               setPin('');
               setError('');
-              setStep(accountExists ? 'login' : 'name');
+              setDuplicateBlocked(false);
+              setIsLockedError(false);
+              setStep(isLoginMode ? 'login' : 'name');
             }}
             aria-label="Voltar"
             className="w-11 h-11 rounded-full bg-[#FFFFFF] border border-[#E5DFD2] flex items-center justify-center text-[#131711] cursor-pointer"
@@ -638,12 +614,10 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
         </div>
 
         <h1 className="font-display font-extrabold text-[26px] leading-tight text-[#131711] text-center">
-          {accountExists
-            ? `Olá, ${existingFirstName || 'bem-vindo'}!`
-            : 'Cria o teu PIN de 4 números'}
+          {isLoginMode ? 'Entrar na tua KAIU' : 'Cria o teu PIN de 4 números'}
         </h1>
         <p className="text-sm text-[#5A6056] text-center mt-2">
-          {accountExists
+          {isLoginMode
             ? 'Escreve o teu PIN de 4 números para abrir a carteira.'
             : 'Da próxima vez que entrares na app só vais precisar deste PIN.'}
         </p>
@@ -672,12 +646,43 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({
           })}
         </div>
 
-        <div className="min-h-[28px] flex items-center justify-center">
+        <div className="min-h-[40px] flex flex-col items-center justify-center gap-2">
           {error ? (
-            <p className="text-xs font-semibold text-[#C83E2B] text-center">{error}</p>
+            <>
+              <p className="text-xs font-semibold text-[#C83E2B] text-center leading-relaxed">
+                {error}
+              </p>
+              {duplicateBlocked ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('login');
+                    setError('');
+                    setDuplicateBlocked(false);
+                    setPin('');
+                  }}
+                  className="px-4 py-2 rounded-full bg-[#0B6B3A] text-[#F7F5EF] font-display font-extrabold text-xs cursor-pointer"
+                >
+                  Entrar com o meu PIN
+                </button>
+              ) : isLoginMode && !isLockedError ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('register');
+                    setError('');
+                    setPin('');
+                    setStep('name');
+                  }}
+                  className="text-xs font-bold text-[#0B6B3A] underline underline-offset-4 cursor-pointer"
+                >
+                  Ainda não tens conta? Criar agora
+                </button>
+              ) : null}
+            </>
           ) : busy ? (
             <p className="text-xs font-semibold text-[#0B6B3A] text-center">
-              {accountExists ? 'A abrir a tua conta...' : 'A criar a tua carteira KAIU...'}
+              {isLoginMode ? 'A abrir a tua conta...' : 'A criar a tua carteira KAIU...'}
             </p>
           ) : null}
         </div>
