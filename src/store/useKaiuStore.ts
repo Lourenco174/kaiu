@@ -1,61 +1,397 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
+  ActionResult,
   ConnectionMode,
   KaiuState,
   KixikilaGroup,
+  PendingOfflineOp,
   Transaction,
 } from '../types/kaiu';
-import {
-  createInitialKaiuState,
-  KAIU_STATE_VERSION,
-  KAIU_STORAGE_KEY,
-} from '../data/seed';
-import { generatePickupCode } from '../utils/format';
+import { kaiuApi, WalletSyncResponse } from '../services/api';
 
-function loadInitialState(): KaiuState {
+const STORAGE_KEY = 'kaiu_prod_state_v2';
+const STATE_VERSION = 2;
+
+const DEFAULT_AGENTS = [
+  {
+    id: 'ag-congolenses',
+    name: 'Agente Tia Rosa',
+    market: 'Mercado dos Congolenses',
+    neighborhood: 'Rangel, Luanda',
+    distanceLabel: '180 m',
+    walkTime: '2 min a pé',
+    openUntil: '19h00',
+    availableCashKz: 450000,
+    phone: '+244 922 104 320',
+  },
+  {
+    id: 'ag-zango',
+    name: 'Kiosque União',
+    market: 'Zango',
+    neighborhood: 'Zango 3 • Paragem Central',
+    distanceLabel: '650 m',
+    walkTime: '8 min a pé',
+    openUntil: '20h00',
+    availableCashKz: 280000,
+    phone: '+244 926 883 110',
+  },
+  {
+    id: 'ag-kikolo',
+    name: 'Agente Papa Mateus',
+    market: 'Kikolo',
+    neighborhood: 'Entrada Sul do Mercado',
+    distanceLabel: '1,2 km',
+    walkTime: '14 min a pé',
+    openUntil: '18h30',
+    availableCashKz: 600000,
+    phone: '+244 923 771 450',
+  },
+  {
+    id: 'ag-cazenga',
+    name: 'Loja Esperança',
+    market: 'Cazenga',
+    neighborhood: 'Hoji-ya-Henda • Rua 5',
+    distanceLabel: '2,1 km',
+    walkTime: '22 min a pé',
+    openUntil: '19h30',
+    availableCashKz: 350000,
+    phone: '+244 934 219 008',
+  },
+];
+
+const DEFAULT_MERCHANTS = [
+  {
+    id: 'm-domingas',
+    name: 'Banca da Mamã Domingas',
+    category: 'Frescos e cereais',
+    location: 'Mercado dos Congolenses',
+    suggestedAmountKz: 3500,
+    qrCodeId: 'KAIU-MRCH-01',
+  },
+  {
+    id: 'm-cantina',
+    name: 'Cantina Sabor do Bairro',
+    category: 'Comida pronta',
+    location: 'Zango 3',
+    suggestedAmountKz: 2000,
+    qrCodeId: 'KAIU-MRCH-02',
+  },
+  {
+    id: 'm-farmacia',
+    name: 'Farmácia Saúde Viva',
+    category: 'Medicamentos',
+    location: 'Cazenga',
+    suggestedAmountKz: 4800,
+    qrCodeId: 'KAIU-MRCH-03',
+  },
+  {
+    id: 'm-tecidos',
+    name: 'Loja de Capulanas Kikolo',
+    category: 'Tecidos e roupa',
+    location: 'Mercado do Kikolo',
+    suggestedAmountKz: 7500,
+    qrCodeId: 'KAIU-MRCH-04',
+  },
+];
+
+function createEmptyState(): KaiuState {
+  return {
+    version: STATE_VERSION,
+    token: null,
+    user: {
+      name: '',
+      phone: '',
+      digits: '',
+      balanceKz: 0,
+      offlineBalanceKz: 0,
+      onboarded: false,
+    },
+    connectionMode:
+      typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'online',
+    hideBalances: false,
+    contacts: [],
+    agents: DEFAULT_AGENTS,
+    merchants: DEFAULT_MERCHANTS,
+    groups: [],
+    virtualCard: {
+      balanceUsd: 0,
+      cardholder: 'CLIENTE KAIU',
+      numberFull: '4532 0000 0000 0000',
+      last4: '0000',
+      expiry: '09/29',
+      cvv: '000',
+      frozen: false,
+      exchangeRateKzPerUsd: 915,
+    },
+    transactions: [],
+    pendingOfflineOps: [],
+    lastSyncedAt: null,
+  };
+}
+
+function loadState(): KaiuState {
   try {
-    const raw = window.localStorage.getItem(KAIU_STORAGE_KEY);
-    if (!raw) return createInitialKaiuState();
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return createEmptyState();
     const parsed = JSON.parse(raw) as KaiuState;
-    if (!parsed || parsed.version !== KAIU_STATE_VERSION || !parsed.user) {
-      return createInitialKaiuState();
+    if (!parsed || parsed.version !== STATE_VERSION || !parsed.user) {
+      return createEmptyState();
     }
-    return parsed;
+    return {
+      ...createEmptyState(),
+      ...parsed,
+      agents: parsed.agents?.length ? parsed.agents : DEFAULT_AGENTS,
+      merchants: parsed.merchants?.length ? parsed.merchants : DEFAULT_MERCHANTS,
+    };
   } catch {
-    return createInitialKaiuState();
+    return createEmptyState();
   }
 }
 
-export interface ActionResult {
-  ok: boolean;
-  message?: string;
-  transaction?: Transaction;
-  pickupCode?: string;
+function decorateGroupsForUser(
+  groups: KixikilaGroup[] | undefined,
+  myDigits: string
+): KixikilaGroup[] {
+  if (!groups) return [];
+  return groups.map((g) => ({
+    ...g,
+    members: g.members.map((m) => ({
+      ...m,
+      isMe: m.digits === myDigits,
+    })),
+  }));
 }
 
-export function useKaiuStore() {
-  const [state, setState] = useState<KaiuState>(() => loadInitialState());
+export function useKaiuStore(onIncomingTransfer?: (tx: Transaction) => void) {
+  const [state, setState] = useState<KaiuState>(() => loadState());
+  const [syncing, setSyncing] = useState(false);
+  const seenIncomingIdsRef = useRef<Set<string>>(
+    new Set(state.transactions.map((t) => t.id))
+  );
+  const onIncomingRef = useRef(onIncomingTransfer);
+  onIncomingRef.current = onIncomingTransfer;
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(KAIU_STORAGE_KEY, JSON.stringify(state));
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch {
-      // Ignore storage quota errors in private browsing
+      // ignore storage quota errors
     }
   }, [state]);
 
-  const completeOnboarding = useCallback((name: string, phone: string, pin: string) => {
-    setState((prev) => ({
-      ...prev,
-      user: {
-        ...prev.user,
-        name: name.trim() || prev.user.name,
-        phone: phone.trim() || prev.user.phone,
-        pin: pin.length === 4 ? pin : prev.user.pin,
-        onboarded: true,
-      },
-    }));
+  const applyServerSnapshot = useCallback(
+    (res: WalletSyncResponse, tokenOverride?: string | null, detectIncoming = false) => {
+      if (!res.ok) return;
+
+      if (detectIncoming && res.account?.transactions) {
+        const newReceive = res.account.transactions.find(
+          (tx) => tx.type === 'receive' && !seenIncomingIdsRef.current.has(tx.id)
+        );
+        for (const tx of res.account.transactions) {
+          seenIncomingIdsRef.current.add(tx.id);
+        }
+        if (newReceive) {
+          onIncomingRef.current?.(newReceive);
+        }
+      } else if (res.account?.transactions) {
+        for (const tx of res.account.transactions) {
+          seenIncomingIdsRef.current.add(tx.id);
+        }
+      }
+
+      setState((prev) => {
+        const nextToken = tokenOverride !== undefined ? tokenOverride : prev.token;
+        const myDigits = res.account?.digits || prev.user.digits;
+        return {
+          ...prev,
+          token: nextToken,
+          user: res.account
+            ? {
+                name: res.account.name,
+                phone: res.account.phone,
+                digits: res.account.digits,
+                balanceKz: res.account.balanceKz,
+                offlineBalanceKz: res.account.offlineBalanceKz,
+                onboarded: true,
+              }
+            : prev.user,
+          virtualCard: res.account?.virtualCard || prev.virtualCard,
+          transactions: res.account?.transactions || prev.transactions,
+          contacts: res.contacts ?? prev.contacts,
+          groups: res.groups
+            ? decorateGroupsForUser(res.groups, myDigits)
+            : prev.groups,
+          agents: res.agents?.length ? res.agents : prev.agents,
+          merchants: res.merchants?.length ? res.merchants : prev.merchants,
+          lastSyncedAt: new Date().toISOString(),
+        };
+      });
+    },
+    []
+  );
+
+  // Sync wallet + flush offline queue when online
+  const syncNow = useCallback(
+    async (detectIncoming = true) => {
+      if (!state.token) return;
+      if (state.connectionMode === 'offline') return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+      setSyncing(true);
+      try {
+        // Flush any queued offline operations first
+        if (state.pendingOfflineOps.length > 0) {
+          const syncRes = await kaiuApi.syncOffline(
+            state.token,
+            state.pendingOfflineOps
+          );
+          if (syncRes.ok) {
+            setState((prev) => ({ ...prev, pendingOfflineOps: [] }));
+            applyServerSnapshot(syncRes, undefined, false);
+          }
+        }
+
+        const res = await kaiuApi.getWallet(state.token);
+        if (res.ok) {
+          applyServerSnapshot(res, undefined, detectIncoming);
+        }
+      } catch {
+        // Keep cached snapshot cleanly if network drops
+      } finally {
+        setSyncing(false);
+      }
+    },
+    [state.token, state.connectionMode, state.pendingOfflineOps, applyServerSnapshot]
+  );
+
+  // Automatic real-time polling every 4.5s while logged in & online (for instant cross-phone testing!)
+  useEffect(() => {
+    if (!state.token || state.connectionMode === 'offline') return;
+
+    void syncNow(false);
+
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void syncNow(true);
+      }
+    }, 4500);
+
+    const handleOnline = () => {
+      setState((prev) => ({ ...prev, connectionMode: 'online' }));
+      void syncNow(true);
+    };
+    const handleOffline = () => {
+      setState((prev) => ({ ...prev, connectionMode: 'offline' }));
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [state.token, state.connectionMode, syncNow]);
+
+  const checkPhone = useCallback((phone: string) => {
+    return kaiuApi.checkPhone(phone);
   }, []);
+
+  const registerAccount = useCallback(
+    async (phone: string, name: string, pin: string): Promise<ActionResult> => {
+      try {
+        const res = await kaiuApi.register(phone, name, pin);
+        if (!res.ok || !res.token) {
+          return {
+            ok: false,
+            message: res.message || 'Não foi possível criar a tua conta.',
+          };
+        }
+        seenIncomingIdsRef.current = new Set(
+          (res.account?.transactions || []).map((t) => t.id)
+        );
+        applyServerSnapshot(res, res.token, false);
+        return { ok: true };
+      } catch {
+        return {
+          ok: false,
+          message: 'Sem ligação à internet para criar a conta. Tenta outra vez.',
+        };
+      }
+    },
+    [applyServerSnapshot]
+  );
+
+  const loginAccount = useCallback(
+    async (phone: string, pin: string): Promise<ActionResult> => {
+      try {
+        const res = await kaiuApi.login(phone, pin);
+        if (!res.ok || !res.token) {
+          return {
+            ok: false,
+            message: res.message || 'Não foi possível entrar. Verifica o número e o PIN.',
+          };
+        }
+        seenIncomingIdsRef.current = new Set(
+          (res.account?.transactions || []).map((t) => t.id)
+        );
+        applyServerSnapshot(res, res.token, false);
+        return { ok: true };
+      } catch {
+        return {
+          ok: false,
+          message: 'Sem ligação à internet para entrar. Tenta outra vez.',
+        };
+      }
+    },
+    [applyServerSnapshot]
+  );
+
+  const logout = useCallback(() => {
+    seenIncomingIdsRef.current.clear();
+    try {
+      window.localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    setState(createEmptyState());
+  }, []);
+
+  const changePin = useCallback(
+    async (currentPin: string, newPin: string): Promise<ActionResult> => {
+      if (!state.token) return { ok: false, message: 'Entra na tua conta primeiro.' };
+      try {
+        const res = await kaiuApi.changePin(state.token, currentPin, newPin);
+        return { ok: res.ok, message: res.message };
+      } catch {
+        return { ok: false, message: 'Sem ligação para alterar o PIN agora.' };
+      }
+    },
+    [state.token]
+  );
+
+  const lookupRecipient = useCallback(
+    async (phone: string) => {
+      if (!state.token) {
+        return { ok: false, message: 'Entra na tua conta primeiro.' };
+      }
+      if (state.connectionMode === 'offline' || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+        return {
+          ok: true,
+          registered: false,
+          name: phone,
+          phone,
+        };
+      }
+      try {
+        return await kaiuApi.lookupPhone(state.token, phone);
+      } catch {
+        return { ok: true, registered: false, name: phone, phone };
+      }
+    },
+    [state.token, state.connectionMode]
+  );
 
   const setConnectionMode = useCallback((mode: ConnectionMode) => {
     setState((prev) => ({ ...prev, connectionMode: mode }));
@@ -65,495 +401,307 @@ export function useKaiuStore() {
     setState((prev) => ({ ...prev, hideBalances: !prev.hideBalances }));
   }, []);
 
-  const resetDemoData = useCallback((keepOnboarded = true) => {
-    const fresh = createInitialKaiuState();
-    fresh.user.onboarded = keepOnboarded;
-    setState(fresh);
-  }, []);
-
   const moveOfflinePocket = useCallback(
-    (direction: 'to_offline' | 'to_main', amountKz: number): ActionResult => {
-      if (amountKz <= 0) {
-        return { ok: false, message: 'Escolha um valor maior que zero.' };
+    async (direction: 'to_offline' | 'to_main', amountKz: number): Promise<ActionResult> => {
+      if (!state.token) return { ok: false, message: 'Entra na tua conta primeiro.' };
+      try {
+        const res = await kaiuApi.movePocket(state.token, direction, amountKz);
+        if (!res.ok) return { ok: false, message: res.message };
+        applyServerSnapshot(res, undefined, false);
+        return { ok: true, transaction: res.transaction };
+      } catch {
+        return { ok: false, message: 'Precisas de ligação para carregar o Bolso Offline.' };
       }
-      if (direction === 'to_offline' && amountKz > state.user.balanceKz) {
-        return {
-          ok: false,
-          message: 'O saldo principal não chega para carregar esse valor.',
-        };
-      }
-      if (direction === 'to_main' && amountKz > state.user.offlineBalanceKz) {
-        return {
-          ok: false,
-          message: 'O Bolso Offline não tem esse valor disponível.',
-        };
-      }
-
-      const tx: Transaction = {
-        id: `tx-${Date.now()}`,
-        type: 'pocket_move',
-        title:
-          direction === 'to_offline'
-            ? 'Carregamento do Bolso Offline'
-            : 'Retirada do Bolso Offline',
-        subtitle:
-          direction === 'to_offline'
-            ? 'Pronto para pagar sem rede'
-            : 'Movido para o saldo principal',
-        amountKz: direction === 'to_offline' ? -amountKz : amountKz,
-        createdAt: new Date().toISOString(),
-        isOffline: state.connectionMode === 'offline',
-        source: 'principal',
-      };
-
-      setState((prev) => ({
-        ...prev,
-        user: {
-          ...prev.user,
-          balanceKz:
-            direction === 'to_offline'
-              ? prev.user.balanceKz - amountKz
-              : prev.user.balanceKz + amountKz,
-          offlineBalanceKz:
-            direction === 'to_offline'
-              ? prev.user.offlineBalanceKz + amountKz
-              : prev.user.offlineBalanceKz - amountKz,
-        },
-        transactions: [tx, ...prev.transactions],
-      }));
-
-      return { ok: true, transaction: tx };
     },
-    [state.user.balanceKz, state.user.offlineBalanceKz, state.connectionMode]
+    [state.token, applyServerSnapshot]
   );
 
   const sendMoney = useCallback(
-    (params: {
+    async (params: {
       recipientName: string;
       recipientPhone: string;
       amountKz: number;
+      pin: string;
       useOfflinePocket?: boolean;
       viaUssd?: boolean;
       note?: string;
-    }): ActionResult => {
-      const { recipientName, recipientPhone, amountKz, viaUssd, note } = params;
-      if (amountKz <= 0) {
-        return { ok: false, message: 'Escreva um valor para enviar.' };
+    }): Promise<ActionResult> => {
+      if (!state.token) return { ok: false, message: 'Entra na tua conta primeiro.' };
+
+      const offlineNow =
+        state.connectionMode === 'offline' ||
+        (typeof navigator !== 'undefined' && !navigator.onLine);
+
+      // True Offline Pocket fallback when phone has zero network
+      if (offlineNow) {
+        if (params.amountKz > state.user.offlineBalanceKz) {
+          return {
+            ok: false,
+            message: 'O Bolso Offline não chega para este envio sem rede.',
+          };
+        }
+        const now = new Date().toISOString();
+        const opId = `tx-off-${Date.now()}`;
+        const op: PendingOfflineOp = {
+          id: opId,
+          kind: 'transfer',
+          recipientPhone: params.recipientPhone,
+          recipientName: params.recipientName,
+          amountKz: params.amountKz,
+          createdAt: now,
+        };
+        const localTx: Transaction = {
+          id: opId,
+          type: 'send',
+          title: params.recipientName,
+          subtitle: `Bolso Offline (aguarda rede) • ${params.recipientPhone}`,
+          amountKz: -params.amountKz,
+          createdAt: now,
+          isOffline: true,
+          viaUssd: Boolean(params.viaUssd),
+          source: 'offline_pocket',
+        };
+        seenIncomingIdsRef.current.add(opId);
+        setState((prev) => ({
+          ...prev,
+          user: {
+            ...prev.user,
+            offlineBalanceKz: prev.user.offlineBalanceKz - params.amountKz,
+          },
+          transactions: [localTx, ...prev.transactions],
+          pendingOfflineOps: [...prev.pendingOfflineOps, op],
+        }));
+        return { ok: true, transaction: localTx, recipientName: params.recipientName };
       }
 
-      const fromOffline =
-        params.useOfflinePocket ??
-        (state.connectionMode === 'offline' || Boolean(viaUssd));
-
-      const available = fromOffline
-        ? state.user.offlineBalanceKz
-        : state.user.balanceKz;
-
-      if (amountKz > available) {
+      try {
+        const res = await kaiuApi.transfer(state.token, params);
+        if (!res.ok) return { ok: false, message: res.message };
+        applyServerSnapshot(res, undefined, false);
+        return {
+          ok: true,
+          transaction: res.transaction,
+          recipientName: res.recipientName,
+          recipientRegistered: res.recipientRegistered,
+        };
+      } catch {
         return {
           ok: false,
-          message: fromOffline
-            ? 'O Bolso Offline não chega para este envio. Tente um valor menor ou use o saldo principal.'
-            : 'O saldo não chega para este envio. Tente um valor menor.',
+          message: 'Ligação fraca. Tenta novamente ou usa o Modo Offline.',
         };
       }
-
-      const tx: Transaction = {
-        id: `tx-${Date.now()}`,
-        type: 'send',
-        title: recipientName,
-        subtitle: viaUssd
-          ? `Envio via menu USSD *404# • ${recipientPhone}`
-          : note?.trim() || recipientPhone,
-        amountKz: -amountKz,
-        createdAt: new Date().toISOString(),
-        isOffline: fromOffline || state.connectionMode !== 'online' || Boolean(viaUssd),
-        viaUssd: Boolean(viaUssd),
-        source: fromOffline ? 'offline_pocket' : 'principal',
-      };
-
-      setState((prev) => ({
-        ...prev,
-        user: {
-          ...prev.user,
-          balanceKz: fromOffline
-            ? prev.user.balanceKz
-            : prev.user.balanceKz - amountKz,
-          offlineBalanceKz: fromOffline
-            ? prev.user.offlineBalanceKz - amountKz
-            : prev.user.offlineBalanceKz,
-        },
-        transactions: [tx, ...prev.transactions],
-      }));
-
-      return { ok: true, transaction: tx };
     },
-    [state.user.balanceKz, state.user.offlineBalanceKz, state.connectionMode]
-  );
-
-  const simulateReceiveMoney = useCallback(
-    (senderName: string, amountKz: number, note?: string): ActionResult => {
-      if (amountKz <= 0) {
-        return { ok: false, message: 'Escolha um valor maior que zero.' };
-      }
-
-      const tx: Transaction = {
-        id: `tx-${Date.now()}`,
-        type: 'receive',
-        title: senderName,
-        subtitle: note?.trim() || 'Recebido pelo teu código QR',
-        amountKz,
-        createdAt: new Date().toISOString(),
-        isOffline: state.connectionMode === 'offline',
-        source: 'principal',
-      };
-
-      setState((prev) => ({
-        ...prev,
-        user: {
-          ...prev.user,
-          balanceKz: prev.user.balanceKz + amountKz,
-        },
-        transactions: [tx, ...prev.transactions],
-      }));
-
-      return { ok: true, transaction: tx };
-    },
-    [state.connectionMode]
+    [state.token, state.connectionMode, state.user.offlineBalanceKz, applyServerSnapshot]
   );
 
   const payMerchant = useCallback(
-    (params: {
+    async (params: {
       merchantName: string;
       location: string;
       amountKz: number;
+      pin: string;
       viaUssd?: boolean;
-    }): ActionResult => {
-      const { merchantName, location, amountKz, viaUssd } = params;
-      if (amountKz <= 0) {
-        return { ok: false, message: 'Escreva o valor a pagar.' };
-      }
-      const fromOffline = state.connectionMode === 'offline' || Boolean(viaUssd);
-      const available = fromOffline
-        ? state.user.offlineBalanceKz
-        : state.user.balanceKz;
+    }): Promise<ActionResult> => {
+      if (!state.token) return { ok: false, message: 'Entra na tua conta primeiro.' };
 
-      if (amountKz > available) {
-        return {
-          ok: false,
-          message: fromOffline
-            ? 'O Bolso Offline não chega para este pagamento.'
-            : 'O saldo não chega para este pagamento.',
+      const offlineNow =
+        state.connectionMode === 'offline' ||
+        (typeof navigator !== 'undefined' && !navigator.onLine);
+
+      if (offlineNow) {
+        if (params.amountKz > state.user.offlineBalanceKz) {
+          return {
+            ok: false,
+            message: 'O Bolso Offline não chega para este pagamento sem rede.',
+          };
+        }
+        const now = new Date().toISOString();
+        const opId = `tx-off-m-${Date.now()}`;
+        const op: PendingOfflineOp = {
+          id: opId,
+          kind: 'pay_merchant',
+          merchantName: params.merchantName,
+          location: params.location,
+          amountKz: params.amountKz,
+          createdAt: now,
         };
+        const localTx: Transaction = {
+          id: opId,
+          type: 'pay_merchant',
+          title: params.merchantName,
+          subtitle: `Pago no Bolso Offline • ${params.location}`,
+          amountKz: -params.amountKz,
+          createdAt: now,
+          isOffline: true,
+          viaUssd: Boolean(params.viaUssd),
+          source: 'offline_pocket',
+        };
+        seenIncomingIdsRef.current.add(opId);
+        setState((prev) => ({
+          ...prev,
+          user: {
+            ...prev.user,
+            offlineBalanceKz: prev.user.offlineBalanceKz - params.amountKz,
+          },
+          transactions: [localTx, ...prev.transactions],
+          pendingOfflineOps: [...prev.pendingOfflineOps, op],
+        }));
+        return { ok: true, transaction: localTx };
       }
 
-      const tx: Transaction = {
-        id: `tx-${Date.now()}`,
-        type: 'pay_merchant',
-        title: merchantName,
-        subtitle: viaUssd
-          ? `Pago via USSD *404# • ${location}`
-          : fromOffline
-            ? `Pago no Bolso Offline • ${location}`
-            : `Pago por QR • ${location}`,
-        amountKz: -amountKz,
-        createdAt: new Date().toISOString(),
-        isOffline: fromOffline || state.connectionMode !== 'online',
-        viaUssd: Boolean(viaUssd),
-        source: fromOffline ? 'offline_pocket' : 'principal',
-      };
-
-      setState((prev) => ({
-        ...prev,
-        user: {
-          ...prev.user,
-          balanceKz: fromOffline
-            ? prev.user.balanceKz
-            : prev.user.balanceKz - amountKz,
-          offlineBalanceKz: fromOffline
-            ? prev.user.offlineBalanceKz - amountKz
-            : prev.user.offlineBalanceKz,
-        },
-        transactions: [tx, ...prev.transactions],
-      }));
-
-      return { ok: true, transaction: tx };
+      try {
+        const res = await kaiuApi.payMerchant(state.token, {
+          ...params,
+          useOfflinePocket: state.connectionMode !== 'online' || Boolean(params.viaUssd),
+        });
+        if (!res.ok) return { ok: false, message: res.message };
+        applyServerSnapshot(res, undefined, false);
+        return { ok: true, transaction: res.transaction };
+      } catch {
+        return { ok: false, message: 'Não foi possível concluir o pagamento agora.' };
+      }
     },
-    [state.user.balanceKz, state.user.offlineBalanceKz, state.connectionMode]
+    [state.token, state.connectionMode, state.user.offlineBalanceKz, applyServerSnapshot]
   );
 
   const agentOperation = useCallback(
-    (params: {
+    async (params: {
       mode: 'deposit' | 'withdraw';
       agentName: string;
       market: string;
       amountKz: number;
+      pin: string;
       viaUssd?: boolean;
-    }): ActionResult => {
-      const { mode, agentName, market, amountKz, viaUssd } = params;
-      if (amountKz <= 0) {
-        return { ok: false, message: 'Escolha um valor maior que zero.' };
-      }
-      if (mode === 'withdraw' && amountKz > state.user.balanceKz) {
+    }): Promise<ActionResult> => {
+      if (!state.token) return { ok: false, message: 'Entra na tua conta primeiro.' };
+      try {
+        const res = await kaiuApi.agentOp(state.token, params);
+        if (!res.ok) return { ok: false, message: res.message };
+        applyServerSnapshot(res, undefined, false);
         return {
-          ok: false,
-          message: 'O saldo principal não chega para levantar esse valor.',
+          ok: true,
+          transaction: res.transaction,
+          pickupCode: res.pickupCode,
         };
+      } catch {
+        return { ok: false, message: 'Sem ligação para falar com o agente agora.' };
       }
-
-      const pickupCode = mode === 'withdraw' ? generatePickupCode() : undefined;
-
-      const tx: Transaction = {
-        id: `tx-${Date.now()}`,
-        type: mode === 'deposit' ? 'agent_deposit' : 'agent_withdraw',
-        title:
-          mode === 'deposit'
-            ? `Depósito • ${agentName}`
-            : `Levantamento • ${agentName}`,
-        subtitle: viaUssd ? `${market} • Via USSD *404#` : market,
-        amountKz: mode === 'deposit' ? amountKz : -amountKz,
-        createdAt: new Date().toISOString(),
-        isOffline: state.connectionMode !== 'online' || Boolean(viaUssd),
-        viaUssd: Boolean(viaUssd),
-        source: 'principal',
-        pickupCode,
-      };
-
-      setState((prev) => ({
-        ...prev,
-        user: {
-          ...prev.user,
-          balanceKz:
-            mode === 'deposit'
-              ? prev.user.balanceKz + amountKz
-              : prev.user.balanceKz - amountKz,
-        },
-        transactions: [tx, ...prev.transactions],
-      }));
-
-      return { ok: true, transaction: tx, pickupCode };
     },
-    [state.user.balanceKz, state.connectionMode]
-  );
-
-  const payKixikilaContribution = useCallback(
-    (groupId: string, viaUssd = false): ActionResult => {
-      const group = state.groups.find((g) => g.id === groupId);
-      if (!group) return { ok: false, message: 'Grupo não encontrado.' };
-
-      const me = group.members.find((m) => m.isMe);
-      if (!me) return { ok: false, message: 'Não estás neste grupo.' };
-      if (me.paidCurrentRound) {
-        return { ok: false, message: 'Já pagaste a tua cota desta ronda.' };
-      }
-
-      if (group.contributionKz > state.user.balanceKz) {
-        return {
-          ok: false,
-          message: 'O saldo principal não chega para pagar esta cota.',
-        };
-      }
-
-      const tx: Transaction = {
-        id: `tx-${Date.now()}`,
-        type: 'kixikila',
-        title: group.name,
-        subtitle: viaUssd
-          ? `Cota da ronda ${group.currentRound} • USSD *404#`
-          : `Cota da ronda ${group.currentRound}`,
-        amountKz: -group.contributionKz,
-        createdAt: new Date().toISOString(),
-        isOffline: state.connectionMode !== 'online' || viaUssd,
-        viaUssd,
-        source: 'principal',
-      };
-
-      setState((prev) => ({
-        ...prev,
-        user: {
-          ...prev.user,
-          balanceKz: prev.user.balanceKz - group.contributionKz,
-        },
-        groups: prev.groups.map((g) =>
-          g.id !== groupId
-            ? g
-            : {
-                ...g,
-                members: g.members.map((m) =>
-                  m.isMe ? { ...m, paidCurrentRound: true } : m
-                ),
-              }
-        ),
-        transactions: [tx, ...prev.transactions],
-      }));
-
-      return { ok: true, transaction: tx };
-    },
-    [state.groups, state.user.balanceKz, state.connectionMode]
+    [state.token, applyServerSnapshot]
   );
 
   const createKixikilaGroup = useCallback(
-    (params: {
+    async (params: {
       name: string;
       contributionKz: number;
       frequency: 'semanal' | 'mensal';
-      memberNames: string[];
-    }): KixikilaGroup => {
-      const cleanMembers = params.memberNames
-        .map((n) => n.trim())
-        .filter(Boolean);
-
-      const members = [
-        {
-          id: `km-me-${Date.now()}`,
-          name: state.user.name,
-          phone: state.user.phone,
-          order: 1,
-          paidCurrentRound: false,
-          receivedPayout: false,
-          isMe: true,
-        },
-        ...cleanMembers.map((name, idx) => ({
-          id: `km-${Date.now()}-${idx}`,
-          name,
-          phone: `+244 92${idx + 2} ${310 + idx * 17} ${410 + idx * 23}`,
-          order: idx + 2,
-          paidCurrentRound: idx % 2 === 0,
-          receivedPayout: false,
-        })),
-      ];
-
-      const newGroup: KixikilaGroup = {
-        id: `grp-${Date.now()}`,
-        name: params.name.trim(),
-        contributionKz: params.contributionKz,
-        frequency: params.frequency,
-        nextPayoutDate:
-          params.frequency === 'semanal'
-            ? 'Próxima Sexta, 18h00'
-            : 'Dia 30 deste mês',
-        currentRound: 1,
-        members,
-      };
-
-      setState((prev) => ({
-        ...prev,
-        groups: [newGroup, ...prev.groups],
-      }));
-
-      return newGroup;
+      memberPhones: string[];
+    }): Promise<ActionResult> => {
+      if (!state.token) return { ok: false, message: 'Entra na tua conta primeiro.' };
+      try {
+        const res = await kaiuApi.createGroup(state.token, params);
+        if (!res.ok) return { ok: false, message: res.message };
+        applyServerSnapshot(res, undefined, false);
+        return { ok: true, group: res.group };
+      } catch {
+        return { ok: false, message: 'Não foi possível criar o grupo agora.' };
+      }
     },
-    [state.user.name, state.user.phone]
+    [state.token, applyServerSnapshot]
+  );
+
+  const joinKixikilaGroup = useCallback(
+    async (inviteCode: string): Promise<ActionResult> => {
+      if (!state.token) return { ok: false, message: 'Entra na tua conta primeiro.' };
+      try {
+        const res = await kaiuApi.joinGroup(state.token, inviteCode);
+        if (!res.ok) return { ok: false, message: res.message };
+        applyServerSnapshot(res, undefined, false);
+        return { ok: true, group: res.group };
+      } catch {
+        return { ok: false, message: 'Não foi possível entrar no grupo agora.' };
+      }
+    },
+    [state.token, applyServerSnapshot]
+  );
+
+  const payKixikilaContribution = useCallback(
+    async (groupId: string, pin: string, viaUssd = false): Promise<ActionResult> => {
+      if (!state.token) return { ok: false, message: 'Entra na tua conta primeiro.' };
+      try {
+        const res = await kaiuApi.payGroup(state.token, groupId, pin, viaUssd);
+        if (!res.ok) return { ok: false, message: res.message };
+        applyServerSnapshot(res, undefined, false);
+        return {
+          ok: true,
+          payoutRecipientName: res.payoutRecipientName,
+        };
+      } catch {
+        return { ok: false, message: 'Não foi possível pagar a cota agora.' };
+      }
+    },
+    [state.token, applyServerSnapshot]
   );
 
   const topUpVirtualCard = useCallback(
-    (amountUsd: number): ActionResult => {
-      if (amountUsd <= 0) {
-        return { ok: false, message: 'Escolha um valor em dólares.' };
+    async (amountUsd: number): Promise<ActionResult> => {
+      if (!state.token) return { ok: false, message: 'Entra na tua conta primeiro.' };
+      try {
+        const res = await kaiuApi.cardTopUp(state.token, amountUsd);
+        if (!res.ok) return { ok: false, message: res.message };
+        applyServerSnapshot(res, undefined, false);
+        return { ok: true, transaction: res.transaction };
+      } catch {
+        return { ok: false, message: 'Não foi possível carregar o cartão agora.' };
       }
-      const costKz = Math.round(amountUsd * state.virtualCard.exchangeRateKzPerUsd);
-      if (costKz > state.user.balanceKz) {
-        return {
-          ok: false,
-          message: 'O saldo principal não chega para carregar este valor em dólares.',
-        };
-      }
-
-      const tx: Transaction = {
-        id: `tx-${Date.now()}`,
-        type: 'card_topup',
-        title: 'Carregamento Cartão Virtual',
-        subtitle: `+$${amountUsd.toFixed(2).replace('.', ',')} USD`,
-        amountKz: -costKz,
-        amountUsd,
-        createdAt: new Date().toISOString(),
-        isOffline: false,
-        source: 'principal',
-      };
-
-      setState((prev) => ({
-        ...prev,
-        user: {
-          ...prev.user,
-          balanceKz: prev.user.balanceKz - costKz,
-        },
-        virtualCard: {
-          ...prev.virtualCard,
-          balanceUsd: Number((prev.virtualCard.balanceUsd + amountUsd).toFixed(2)),
-        },
-        transactions: [tx, ...prev.transactions],
-      }));
-
-      return { ok: true, transaction: tx };
     },
-    [state.user.balanceKz, state.virtualCard.exchangeRateKzPerUsd]
+    [state.token, applyServerSnapshot]
   );
 
   const spendVirtualCard = useCallback(
-    (merchantLabel: string, amountUsd: number): ActionResult => {
-      if (state.virtualCard.frozen) {
-        return {
-          ok: false,
-          message: 'O cartão está bloqueado. Desbloqueia primeiro para pagar.',
-        };
+    async (merchantLabel: string, amountUsd: number): Promise<ActionResult> => {
+      if (!state.token) return { ok: false, message: 'Entra na tua conta primeiro.' };
+      try {
+        const res = await kaiuApi.cardSpend(state.token, merchantLabel, amountUsd);
+        if (!res.ok) return { ok: false, message: res.message };
+        applyServerSnapshot(res, undefined, false);
+        return { ok: true, transaction: res.transaction };
+      } catch {
+        return { ok: false, message: 'Não foi possível concluir o pagamento agora.' };
       }
-      if (amountUsd > state.virtualCard.balanceUsd) {
-        return {
-          ok: false,
-          message: 'O saldo em dólares do cartão não chega. Carrega primeiro em Kwanzas.',
-        };
-      }
-
-      const approxKz = Math.round(amountUsd * state.virtualCard.exchangeRateKzPerUsd);
-      const tx: Transaction = {
-        id: `tx-${Date.now()}`,
-        type: 'card_spend',
-        title: merchantLabel,
-        subtitle: `Cartão Virtual ($${amountUsd.toFixed(2).replace('.', ',')})`,
-        amountKz: -approxKz,
-        amountUsd: -amountUsd,
-        createdAt: new Date().toISOString(),
-        isOffline: false,
-        source: 'virtual_card',
-      };
-
-      setState((prev) => ({
-        ...prev,
-        virtualCard: {
-          ...prev.virtualCard,
-          balanceUsd: Number((prev.virtualCard.balanceUsd - amountUsd).toFixed(2)),
-        },
-        transactions: [tx, ...prev.transactions],
-      }));
-
-      return { ok: true, transaction: tx };
     },
-    [state.virtualCard.frozen, state.virtualCard.balanceUsd, state.virtualCard.exchangeRateKzPerUsd]
+    [state.token, applyServerSnapshot]
   );
 
-  const toggleFreezeCard = useCallback(() => {
-    setState((prev) => ({
-      ...prev,
-      virtualCard: {
-        ...prev.virtualCard,
-        frozen: !prev.virtualCard.frozen,
-      },
-    }));
-  }, []);
+  const toggleFreezeCard = useCallback(async () => {
+    if (!state.token) return;
+    try {
+      const res = await kaiuApi.cardToggleFreeze(state.token);
+      if (res.ok) applyServerSnapshot(res, undefined, false);
+    } catch {
+      // ignore
+    }
+  }, [state.token, applyServerSnapshot]);
 
   return {
     state,
-    completeOnboarding,
+    syncing,
+    syncNow,
+    checkPhone,
+    registerAccount,
+    loginAccount,
+    logout,
+    changePin,
+    lookupRecipient,
     setConnectionMode,
     toggleHideBalances,
-    resetDemoData,
     moveOfflinePocket,
     sendMoney,
-    simulateReceiveMoney,
     payMerchant,
     agentOperation,
     payKixikilaContribution,
     createKixikilaGroup,
+    joinKixikilaGroup,
     topUpVirtualCard,
     spendVirtualCard,
     toggleFreezeCard,

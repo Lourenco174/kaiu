@@ -6,12 +6,13 @@ import {
   Wifi,
   SignalLow,
   WifiOff,
-  RotateCcw,
-  Sparkles,
+  LogOut,
+  KeyRound,
   ChevronRight,
   ShieldCheck,
+  X,
 } from 'lucide-react';
-import { ConnectionMode, KaiuState, ScreenRoute } from '../types/kaiu';
+import { ActionResult, ConnectionMode, KaiuState, ScreenRoute } from '../types/kaiu';
 import { KaiuLogo } from '../components/KaiuLogo';
 import { formatKz, formatUsd } from '../utils/format';
 
@@ -20,8 +21,8 @@ interface ProfileScreenProps {
   onNavigate: (route: ScreenRoute) => void;
   onSetMode: (mode: ConnectionMode) => void;
   onOpenUssd: () => void;
-  onReplayOnboarding: () => void;
-  onResetDemo: () => void;
+  onChangePin: (currentPin: string, newPin: string) => Promise<ActionResult>;
+  onLogout: () => void;
 }
 
 export const ProfileScreen: React.FC<ProfileScreenProps> = ({
@@ -29,15 +30,40 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   onNavigate,
   onSetMode,
   onOpenUssd,
-  onReplayOnboarding,
-  onResetDemo,
+  onChangePin,
+  onLogout,
 }) => {
-  const [resetNotice, setResetNotice] = useState(false);
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [currentPin, setCurrentPin] = useState('');
+  const [newPin, setNewPin] = useState('');
+  const [pinBusy, setPinBusy] = useState(false);
+  const [pinMessage, setPinMessage] = useState('');
+  const [pinSuccess, setPinSuccess] = useState(false);
 
-  const handleReset = () => {
-    onResetDemo();
-    setResetNotice(true);
-    window.setTimeout(() => setResetNotice(false), 2600);
+  const handlePinUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!/^\d{4}$/.test(currentPin) || !/^\d{4}$/.test(newPin)) {
+      setPinMessage('Escreve 4 números para o PIN actual e 4 números para o novo PIN.');
+      return;
+    }
+    setPinBusy(true);
+    setPinMessage('');
+    try {
+      const res = await onChangePin(currentPin, newPin);
+      if (!res.ok) {
+        setPinMessage(res.message || 'Não foi possível alterar o PIN.');
+        return;
+      }
+      setPinSuccess(true);
+      setCurrentPin('');
+      setNewPin('');
+      window.setTimeout(() => {
+        setPinModalOpen(false);
+        setPinSuccess(false);
+      }, 1200);
+    } finally {
+      setPinBusy(false);
+    }
   };
 
   return (
@@ -58,7 +84,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
             .slice(0, 2)
             .map((p) => p[0])
             .join('')
-            .toUpperCase()}
+            .toUpperCase() || 'KU'}
         </div>
         <div className="min-w-0 flex-1">
           <p className="font-display font-extrabold text-lg text-[#F7F5EF] truncate">
@@ -74,7 +100,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
         </div>
       </section>
 
-      {/* Featured USSD Offline Simulator Trigger */}
+      {/* USSD Offline Access */}
       <section className="rounded-[26px] bg-[#131711] text-[#F7F5EF] p-5 space-y-3 border-2 border-[#FFC531]">
         <div className="flex items-start gap-3">
           <div className="w-12 h-12 rounded-2xl bg-[#FFC531] text-[#131711] flex items-center justify-center shrink-0">
@@ -82,13 +108,13 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
           </div>
           <div>
             <span className="text-[11px] font-bold uppercase tracking-wider text-[#FFC531]">
-              Modo USSD (*404#)
+              Menu USSD (*404#)
             </span>
             <h2 className="font-display font-extrabold text-lg text-[#F7F5EF] leading-snug">
-              Funciona até num telemóvel simples sem internet
+              Usa a KAIU sem internet pelo menu *404#
             </h2>
             <p className="text-xs text-[#F7F5EF]/75 mt-1 leading-relaxed">
-              Experimenta o menu de texto *404# para ver saldo, enviar dinheiro, pagar na praça ou contribuir na kixikila — e o teu saldo real muda na hora.
+              Consulta saldo, envia Kwanzas para outros telemóveis, paga na praça ou na kixikila usando o menu leve de texto.
             </p>
           </div>
         </div>
@@ -99,11 +125,11 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
           className="w-full min-h-[58px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer"
         >
           <PhoneCall className="w-5 h-5" />
-          <span>Simular telemóvel sem internet</span>
+          <span>Abrir menu USSD *404#</span>
         </button>
       </section>
 
-      {/* Quick Connection Mode Switcher */}
+      {/* Network Mode */}
       <section className="rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] p-4 space-y-3">
         <h2 className="font-display font-extrabold text-sm text-[#131711]">
           Modo de rede da app
@@ -114,7 +140,11 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
               { id: 'online', label: 'Online', Icon: Wifi },
               { id: 'no_data', label: 'Sem dados', Icon: SignalLow },
               { id: 'offline', label: 'Offline', Icon: WifiOff },
-            ] as Array<{ id: ConnectionMode; label: string; Icon: React.ComponentType<{ className?: string }> }>
+            ] as Array<{
+              id: ConnectionMode;
+              label: string;
+              Icon: React.ComponentType<{ className?: string }>;
+            }>
           ).map(({ id, label, Icon }) => {
             const active = state.connectionMode === id;
             return (
@@ -136,7 +166,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
         </div>
       </section>
 
-      {/* Shortcuts to Virtual Card & History */}
+      {/* Shortcuts */}
       <section className="rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] divide-y divide-[#F0ECE2] overflow-hidden">
         <button
           type="button"
@@ -181,46 +211,115 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
         </button>
       </section>
 
-      {/* Demo Controls */}
+      {/* Account security & session */}
       <section className="rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] p-4 space-y-2.5">
         <p className="text-xs font-bold uppercase tracking-wider text-[#5A6056]">
-          Opções do protótipo
+          Segurança e conta
         </p>
 
         <button
           type="button"
-          onClick={onReplayOnboarding}
-          className="w-full min-h-[52px] rounded-xl bg-[#F7F5EF] border border-[#E5DFD2] px-4 flex items-center justify-between text-sm font-bold text-[#131711] cursor-pointer"
+          onClick={() => {
+            setPinMessage('');
+            setPinSuccess(false);
+            setPinModalOpen(true);
+          }}
+          className="w-full min-h-[54px] rounded-xl bg-[#F7F5EF] border border-[#E5DFD2] px-4 flex items-center justify-between text-sm font-bold text-[#131711] cursor-pointer"
         >
           <span className="inline-flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-[#0B6B3A]" />
-            Rever apresentação e registo
+            <KeyRound className="w-4 h-4 text-[#0B6B3A]" />
+            Alterar PIN de 4 números
           </span>
           <ChevronRight className="w-4 h-4 text-[#5A6056]" />
         </button>
 
         <button
           type="button"
-          onClick={handleReset}
-          className="w-full min-h-[52px] rounded-xl bg-[#FDECE9] border border-[#C83E2B]/20 px-4 flex items-center justify-between text-sm font-bold text-[#C83E2B] cursor-pointer"
+          onClick={onLogout}
+          className="w-full min-h-[54px] rounded-xl bg-[#FDECE9] border border-[#C83E2B]/20 px-4 flex items-center justify-between text-sm font-bold text-[#C83E2B] cursor-pointer"
         >
           <span className="inline-flex items-center gap-2">
-            <RotateCcw className="w-4 h-4" />
-            Repor saldos de exemplo (84.500 Kz)
+            <LogOut className="w-4 h-4" />
+            Sair desta conta
           </span>
           <ChevronRight className="w-4 h-4" />
         </button>
-
-        {resetNotice ? (
-          <p className="text-xs font-bold text-[#0B6B3A] text-center pt-1">
-            Dados de demonstração repostos com sucesso!
-          </p>
-        ) : null}
-
-        <p className="text-[11px] text-center text-[#5A6056] pt-1">
-          PIN actual: <strong className="text-[#131711]">{state.user.pin}</strong> • Slogan: <strong>Mandou, KAIU.</strong>
-        </p>
       </section>
+
+      {/* Change PIN modal */}
+      {pinModalOpen ? (
+        <div
+          className="fixed inset-0 z-50 bg-[#131711]/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Alterar PIN"
+        >
+          <form
+            onSubmit={(e) => void handlePinUpdate(e)}
+            className="w-full max-w-[420px] bg-[#F7F5EF] rounded-t-[28px] sm:rounded-[28px] p-5 pb-7 animate-sheet-up space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display font-extrabold text-lg text-[#131711]">
+                Alterar PIN
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPinModalOpen(false)}
+                aria-label="Fechar"
+                className="w-10 h-10 rounded-full bg-[#FFFFFF] border border-[#E5DFD2] flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div>
+              <label htmlFor="pin-old" className="block text-xs font-bold text-[#131711] mb-1.5">
+                PIN actual (4 números)
+              </label>
+              <input
+                id="pin-old"
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                value={currentPin}
+                onChange={(e) => setCurrentPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                className="w-full min-h-[54px] rounded-2xl bg-[#FFFFFF] border border-[#D4CEBE] px-4 text-xl font-bold tracking-widest text-[#131711] outline-none focus:border-[#0B6B3A]"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="pin-new" className="block text-xs font-bold text-[#131711] mb-1.5">
+                Novo PIN (4 números)
+              </label>
+              <input
+                id="pin-new"
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                value={newPin}
+                onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                className="w-full min-h-[54px] rounded-2xl bg-[#FFFFFF] border border-[#D4CEBE] px-4 text-xl font-bold tracking-widest text-[#131711] outline-none focus:border-[#0B6B3A]"
+              />
+            </div>
+
+            {pinMessage ? (
+              <p className="text-xs font-semibold text-[#C83E2B]">{pinMessage}</p>
+            ) : null}
+
+            {pinSuccess ? (
+              <p className="text-xs font-bold text-[#0B6B3A]">PIN actualizado com sucesso!</p>
+            ) : null}
+
+            <button
+              type="submit"
+              disabled={pinBusy}
+              className="w-full min-h-[56px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base cursor-pointer disabled:opacity-60"
+            >
+              {pinBusy ? 'A guardar...' : 'Guardar novo PIN'}
+            </button>
+          </form>
+        </div>
+      ) : null}
     </div>
   );
 };

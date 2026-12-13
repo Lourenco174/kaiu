@@ -5,22 +5,25 @@ import {
   CheckCircle2,
   Clock,
   Award,
-  Bell,
+  Copy,
+  Check,
+  KeyRound,
   X,
 } from 'lucide-react';
-import { KaiuCelebration, KaiuState } from '../types/kaiu';
+import { ActionResult, KaiuCelebration, KaiuState } from '../types/kaiu';
 import { formatKz, formatKzNumber } from '../utils/format';
 import { PinModal } from '../components/PinModal';
 
 interface GroupsScreenProps {
   state: KaiuState;
-  onPayContribution: (groupId: string) => { ok: boolean; message?: string };
+  onPayContribution: (groupId: string, pin: string) => Promise<ActionResult>;
   onCreateGroup: (params: {
     name: string;
     contributionKz: number;
     frequency: 'semanal' | 'mensal';
-    memberNames: string[];
-  }) => void;
+    memberPhones: string[];
+  }) => Promise<ActionResult>;
+  onJoinGroup: (inviteCode: string) => Promise<ActionResult>;
   onCelebrate: (c: KaiuCelebration) => void;
 }
 
@@ -28,21 +31,28 @@ export const GroupsScreen: React.FC<GroupsScreenProps> = ({
   state,
   onPayContribution,
   onCreateGroup,
+  onJoinGroup,
   onCelebrate,
 }) => {
   const [selectedGroupId, setSelectedGroupId] = useState(state.groups[0]?.id || '');
   const [createOpen, setCreateOpen] = useState(false);
+  const [joinOpen, setJoinOpen] = useState(false);
   const [pinGroupId, setPinGroupId] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
 
-  // Create group form state
+  // Create form
   const [newName, setNewName] = useState('');
   const [newAmount, setNewAmount] = useState('10000');
   const [newFreq, setNewFreq] = useState<'semanal' | 'mensal'>('semanal');
-  const [newMembersRaw, setNewMembersRaw] = useState(
-    'Adão Miguel, Luísa Manuel, José Miguel, Tia Domingas'
-  );
+  const [newPhonesRaw, setNewPhonesRaw] = useState('');
+  const [formBusy, setFormBusy] = useState(false);
   const [formError, setFormError] = useState('');
+
+  // Join form
+  const [joinCode, setJoinCode] = useState('');
+  const [joinBusy, setJoinBusy] = useState(false);
+  const [joinError, setJoinError] = useState('');
 
   const activeGroup =
     state.groups.find((g) => g.id === selectedGroupId) || state.groups[0];
@@ -60,32 +70,47 @@ export const GroupsScreen: React.FC<GroupsScreenProps> = ({
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
-    window.setTimeout(() => setToastMsg(''), 3000);
+    window.setTimeout(() => setToastMsg(''), 3200);
   };
 
-  const handleConfirmPay = () => {
-    if (!pinGroupId || !activeGroup) return;
-    setPinGroupId(null);
-    const res = onPayContribution(activeGroup.id);
-    if (!res.ok) {
-      showToast(res.message || 'Não foi possível pagar a cota agora.');
-      return;
+  const handleCopyInvite = () => {
+    if (!activeGroup) return;
+    try {
+      navigator.clipboard?.writeText(activeGroup.inviteCode);
+    } catch {
+      // ignore
     }
+    setCopiedCode(true);
+    window.setTimeout(() => setCopiedCode(false), 2000);
+  };
+
+  const handleConfirmPay = async (pin: string) => {
+    if (!pinGroupId || !activeGroup) {
+      return { ok: false, message: 'Grupo não seleccionado.' };
+    }
+    const res = await onPayContribution(activeGroup.id, pin);
+    if (!res.ok) {
+      return { ok: false, message: res.message || 'Não foi possível pagar a cota.' };
+    }
+    setPinGroupId(null);
     onCelebrate({
       title: 'KAIU!',
       amountLabel: formatKz(activeGroup.contributionKz),
       recipientLabel: activeGroup.name,
-      subDetail: `Cota da ronda ${activeGroup.currentRound} confirmada`,
+      subDetail: res.payoutRecipientName
+        ? `Ronda completa! Pote entregue a ${res.payoutRecipientName}.`
+        : `Cota da ronda ${activeGroup.currentRound} confirmada`,
       isOffline: state.connectionMode !== 'online',
       voiceText: `KAIU! Pagou ${formatKzNumber(activeGroup.contributionKz)} Kwanzas na ${activeGroup.name}.`,
     });
+    return { ok: true };
   };
 
-  const handleCreateSubmit = (e: React.FormEvent) => {
+  const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const numeric = Number(newAmount.replace(/\D/g, '')) || 0;
-    const memberNames = newMembersRaw
-      .split(',')
+    const memberPhones = newPhonesRaw
+      .split(/[,;\n]+/)
       .map((s) => s.trim())
       .filter(Boolean);
 
@@ -97,21 +122,59 @@ export const GroupsScreen: React.FC<GroupsScreenProps> = ({
       setFormError('A contribuição mínima é 1.000 Kz.');
       return;
     }
-    if (memberNames.length < 2) {
-      setFormError('Adiciona pelo menos 2 membros separados por vírgula.');
+
+    setFormBusy(true);
+    setFormError('');
+    try {
+      const res = await onCreateGroup({
+        name: newName,
+        contributionKz: numeric,
+        frequency: newFreq,
+        memberPhones,
+      });
+      if (!res.ok) {
+        setFormError(res.message || 'Não foi possível criar o grupo.');
+        return;
+      }
+      if (res.group) {
+        setSelectedGroupId(res.group.id);
+      }
+      setCreateOpen(false);
+      setNewName('');
+      setNewPhonesRaw('');
+      showToast(
+        res.group
+          ? `Grupo criado! Partilha o código ${res.group.inviteCode} com os outros telemóveis.`
+          : 'Grupo criado!'
+      );
+    } finally {
+      setFormBusy(false);
+    }
+  };
+
+  const handleJoinSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!joinCode.trim()) {
+      setJoinError('Escreve o código de convite (ex: KX-4829).');
       return;
     }
-
-    onCreateGroup({
-      name: newName,
-      contributionKz: numeric,
-      frequency: newFreq,
-      memberNames,
-    });
-    setCreateOpen(false);
-    setNewName('');
-    setFormError('');
-    showToast('Novo grupo de kixikila criado com sucesso!');
+    setJoinBusy(true);
+    setJoinError('');
+    try {
+      const res = await onJoinGroup(joinCode.trim());
+      if (!res.ok) {
+        setJoinError(res.message || 'Código inválido.');
+        return;
+      }
+      if (res.group) {
+        setSelectedGroupId(res.group.id);
+      }
+      setJoinOpen(false);
+      setJoinCode('');
+      showToast('Entraste no grupo de Kixikila!');
+    } finally {
+      setJoinBusy(false);
+    }
   };
 
   return (
@@ -122,20 +185,35 @@ export const GroupsScreen: React.FC<GroupsScreenProps> = ({
             Grupos (Kixikila)
           </h1>
           <p className="text-sm text-[#5A6056] mt-0.5">
-            Poupança em grupo com contas claras para todos.
+            Poupança partilhada em tempo real entre telemóveis.
           </p>
         </div>
+      </div>
 
+      {/* Create / Join action row */}
+      <div className="grid grid-cols-2 gap-2.5">
         <button
           type="button"
           onClick={() => {
             setFormError('');
             setCreateOpen(true);
           }}
-          className="min-h-[46px] px-3.5 rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-xs inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+          className="min-h-[54px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           <span>Criar grupo</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setJoinError('');
+            setJoinOpen(true);
+          }}
+          className="min-h-[54px] rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] active:bg-[#E6F2EB] text-[#0B6B3A] font-display font-extrabold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer"
+        >
+          <KeyRound className="w-4 h-4" />
+          <span>Entrar com código</span>
         </button>
       </div>
 
@@ -145,7 +223,6 @@ export const GroupsScreen: React.FC<GroupsScreenProps> = ({
         </div>
       ) : null}
 
-      {/* Group selector pills if >1 group */}
       {state.groups.length > 1 ? (
         <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
           {state.groups.map((g) => (
@@ -165,26 +242,49 @@ export const GroupsScreen: React.FC<GroupsScreenProps> = ({
         </div>
       ) : null}
 
-      {activeGroup ? (
+      {!activeGroup ? (
+        <section className="rounded-[26px] bg-[#FFFFFF] border border-[#E5DFD2] p-6 text-center space-y-3">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-[#E6F2EB] text-[#0B6B3A] flex items-center justify-center">
+            <Users className="w-7 h-7" />
+          </div>
+          <h2 className="font-display font-extrabold text-lg text-[#131711]">
+            Ainda não estás numa Kixikila
+          </h2>
+          <p className="text-xs text-[#5A6056] leading-relaxed">
+            Cria o teu grupo agora e partilha o código <strong>KX-...</strong> com outros telemóveis, ou entra num grupo que já existe.
+          </p>
+        </section>
+      ) : (
         <>
-          {/* Hero group card */}
           <section className="rounded-[26px] bg-[#0B6B3A] text-[#F7F5EF] p-5 space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#08502B] text-[#FFC531] text-xs font-bold">
                   <Users className="w-3.5 h-3.5" />
-                  {totalMembers} membros • Ronda {activeGroup.currentRound}
+                  {totalMembers} membro{totalMembers === 1 ? '' : 's'} • Ronda {activeGroup.currentRound}
                 </span>
                 <h2 className="font-display font-extrabold text-xl text-[#F7F5EF] mt-2 leading-snug">
                   {activeGroup.name}
                 </h2>
                 <p className="text-xs text-[#F7F5EF]/80 mt-0.5">
-                  Contribuição: <strong className="text-[#FFC531]">{formatKz(activeGroup.contributionKz)}/{activeGroup.frequency === 'semanal' ? 'semana' : 'mês'}</strong>
+                  Contribuição:{' '}
+                  <strong className="text-[#FFC531]">
+                    {formatKz(activeGroup.contributionKz)}/
+                    {activeGroup.frequency === 'semanal' ? 'semana' : 'mês'}
+                  </strong>
                 </p>
               </div>
+
+              <button
+                type="button"
+                onClick={handleCopyInvite}
+                className="px-3 py-2 rounded-xl bg-[#08502B] border border-[#FFC531]/40 text-xs font-mono font-bold text-[#FFC531] inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                {copiedCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedCode ? 'Copiado' : activeGroup.inviteCode}</span>
+              </button>
             </div>
 
-            {/* Next to receive highlight */}
             {nextRecipient ? (
               <div className="rounded-2xl bg-[#08502B] border border-[#FFC531]/35 p-3.5 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
@@ -210,7 +310,6 @@ export const GroupsScreen: React.FC<GroupsScreenProps> = ({
               </div>
             ) : null}
 
-            {/* Collection progress */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-xs font-bold">
                 <span>
@@ -223,12 +322,13 @@ export const GroupsScreen: React.FC<GroupsScreenProps> = ({
               <div className="h-3 rounded-full bg-[#08502B] overflow-hidden">
                 <div
                   className="h-full rounded-full bg-[#FFC531] transition-all duration-500"
-                  style={{ width: `${Math.round((paidCount / Math.max(1, totalMembers)) * 100)}%` }}
+                  style={{
+                    width: `${Math.round((paidCount / Math.max(1, totalMembers)) * 100)}%`,
+                  }}
                 />
               </div>
             </div>
 
-            {/* Primary CTA for my contribution */}
             {meInGroup ? (
               meInGroup.paidCurrentRound ? (
                 <div className="w-full min-h-[54px] rounded-2xl bg-[#08502B] border border-[#F7F5EF]/20 flex items-center justify-center gap-2 text-sm font-bold text-[#FFC531]">
@@ -247,7 +347,6 @@ export const GroupsScreen: React.FC<GroupsScreenProps> = ({
             ) : null}
           </section>
 
-          {/* Rotation order & member payment statuses */}
           <section className="rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-display font-extrabold text-base text-[#131711]">
@@ -255,13 +354,11 @@ export const GroupsScreen: React.FC<GroupsScreenProps> = ({
               </h3>
               <button
                 type="button"
-                onClick={() =>
-                  showToast('Lembrete enviado por SMS gratuito para quem falta pagar.')
-                }
+                onClick={handleCopyInvite}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#FFF5D6] text-[#805B00] text-xs font-bold cursor-pointer"
               >
-                <Bell className="w-3.5 h-3.5" />
-                <span>Lembrar falta</span>
+                <Copy className="w-3.5 h-3.5" />
+                <span>Convidar: {activeGroup.inviteCode}</span>
               </button>
             </div>
 
@@ -316,7 +413,7 @@ export const GroupsScreen: React.FC<GroupsScreenProps> = ({
             </div>
           </section>
         </>
-      ) : null}
+      )}
 
       {/* Create Kixikila Modal */}
       {createOpen ? (
@@ -327,7 +424,7 @@ export const GroupsScreen: React.FC<GroupsScreenProps> = ({
           aria-label="Criar nova kixikila"
         >
           <form
-            onSubmit={handleCreateSubmit}
+            onSubmit={(e) => void handleCreateSubmit(e)}
             className="w-full max-w-[420px] bg-[#F7F5EF] rounded-t-[28px] sm:rounded-[28px] p-5 pb-7 animate-sheet-up space-y-4 max-h-[90dvh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
@@ -353,7 +450,7 @@ export const GroupsScreen: React.FC<GroupsScreenProps> = ({
                 type="text"
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                placeholder="Ex: Kixikila da Família Zango"
+                placeholder="Ex: Kixikila do Mercado"
                 className="w-full min-h-[52px] rounded-2xl bg-[#FFFFFF] border border-[#D4CEBE] px-4 text-sm font-semibold text-[#131711] outline-none focus:border-[#0B6B3A]"
               />
             </div>
@@ -405,14 +502,15 @@ export const GroupsScreen: React.FC<GroupsScreenProps> = ({
             </div>
 
             <div>
-              <label htmlFor="grp-members" className="block text-xs font-bold text-[#131711] mb-1.5">
-                Nomes dos outros membros (separados por vírgula)
+              <label htmlFor="grp-phones" className="block text-xs font-bold text-[#131711] mb-1.5">
+                Números +244 dos outros membros (opcional, separados por vírgula)
               </label>
               <textarea
-                id="grp-members"
-                rows={3}
-                value={newMembersRaw}
-                onChange={(e) => setNewMembersRaw(e.target.value)}
+                id="grp-phones"
+                rows={2}
+                value={newPhonesRaw}
+                onChange={(e) => setNewPhonesRaw(e.target.value)}
+                placeholder="Ex: 924 111 222, 923 444 555 (ou convida depois com código)"
                 className="w-full rounded-2xl bg-[#FFFFFF] border border-[#D4CEBE] p-3.5 text-sm text-[#131711] outline-none focus:border-[#0B6B3A]"
               />
             </div>
@@ -423,9 +521,69 @@ export const GroupsScreen: React.FC<GroupsScreenProps> = ({
 
             <button
               type="submit"
-              className="w-full min-h-[58px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base cursor-pointer"
+              disabled={formBusy}
+              className="w-full min-h-[58px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base cursor-pointer disabled:opacity-60"
             >
-              Criar grupo agora
+              {formBusy ? 'A criar grupo...' : 'Criar grupo agora'}
+            </button>
+          </form>
+        </div>
+      ) : null}
+
+      {/* Join Kixikila Modal */}
+      {joinOpen ? (
+        <div
+          className="fixed inset-0 z-50 bg-[#131711]/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Entrar num grupo"
+        >
+          <form
+            onSubmit={(e) => void handleJoinSubmit(e)}
+            className="w-full max-w-[420px] bg-[#F7F5EF] rounded-t-[28px] sm:rounded-[28px] p-5 pb-7 animate-sheet-up space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display font-extrabold text-lg text-[#131711]">
+                Entrar numa Kixikila
+              </h3>
+              <button
+                type="button"
+                onClick={() => setJoinOpen(false)}
+                aria-label="Fechar"
+                className="w-10 h-10 rounded-full bg-[#FFFFFF] border border-[#E5DFD2] flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div>
+              <label htmlFor="join-code" className="block text-xs font-bold text-[#131711] mb-1.5">
+                Código do grupo
+              </label>
+              <input
+                id="join-code"
+                type="text"
+                autoFocus
+                value={joinCode}
+                onChange={(e) => {
+                  setJoinError('');
+                  setJoinCode(e.target.value.toUpperCase());
+                }}
+                placeholder="Ex: KX-4829"
+                className="w-full min-h-[56px] rounded-2xl bg-[#FFFFFF] border-2 border-[#0B6B3A] px-4 font-mono text-xl font-bold text-[#131711] outline-none uppercase"
+              />
+            </div>
+
+            {joinError ? (
+              <p className="text-xs font-semibold text-[#C83E2B]">{joinError}</p>
+            ) : null}
+
+            <button
+              type="submit"
+              disabled={joinBusy}
+              className="w-full min-h-[58px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base cursor-pointer disabled:opacity-60"
+            >
+              {joinBusy ? 'A entrar...' : 'Entrar no grupo'}
             </button>
           </form>
         </div>
@@ -433,11 +591,10 @@ export const GroupsScreen: React.FC<GroupsScreenProps> = ({
 
       <PinModal
         open={Boolean(pinGroupId)}
-        expectedPin={state.user.pin}
         title="Pagar cota de Kixikila"
         summaryLine={activeGroup ? activeGroup.name : ''}
         amountLabel={activeGroup ? formatKz(activeGroup.contributionKz) : ''}
-        onConfirm={handleConfirmPay}
+        onSubmitPin={handleConfirmPay}
         onCancel={() => setPinGroupId(null)}
       />
     </div>

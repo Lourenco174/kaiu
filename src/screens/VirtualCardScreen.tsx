@@ -13,23 +13,23 @@ import {
   Megaphone,
   X,
 } from 'lucide-react';
-import { KaiuCelebration, KaiuState } from '../types/kaiu';
+import { ActionResult, KaiuCelebration, KaiuState } from '../types/kaiu';
 import { KaiuLogo } from '../components/KaiuLogo';
 import { formatKz, formatUsd } from '../utils/format';
 
 interface VirtualCardScreenProps {
   state: KaiuState;
   onBack: () => void;
-  onTopUp: (amountUsd: number) => { ok: boolean; message?: string };
-  onSpend: (merchant: string, amountUsd: number) => { ok: boolean; message?: string };
-  onToggleFreeze: () => void;
+  onTopUp: (amountUsd: number) => Promise<ActionResult>;
+  onSpend: (merchant: string, amountUsd: number) => Promise<ActionResult>;
+  onToggleFreeze: () => Promise<void>;
   onCelebrate: (c: KaiuCelebration) => void;
 }
 
-const DEMO_PURCHASES = [
-  { label: 'Shein', desc: 'Encomenda de roupa', amountUsd: 14.0, Icon: ShoppingBag },
+const ONLINE_SERVICES = [
+  { label: 'Shein', desc: 'Compras de roupa internacional', amountUsd: 14.0, Icon: ShoppingBag },
   { label: 'Netflix', desc: 'Subscrição mensal', amountUsd: 7.99, Icon: Tv },
-  { label: 'Anúncios (Instagram/Facebook)', desc: 'Promover vendas da banca', amountUsd: 10.0, Icon: Megaphone },
+  { label: 'Anúncios (Instagram/Facebook)', desc: 'Promover vendas da tua banca', amountUsd: 10.0, Icon: Megaphone },
 ];
 
 export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
@@ -44,6 +44,7 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
   const [copied, setCopied] = useState(false);
   const [topUpOpen, setTopUpOpen] = useState(false);
   const [topUpUsd, setTopUpUsd] = useState(10);
+  const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
 
   const card = state.virtualCard;
@@ -59,38 +60,48 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
     window.setTimeout(() => setCopied(false), 1800);
   };
 
-  const handleConfirmTopUp = () => {
-    const res = onTopUp(topUpUsd);
-    if (!res.ok) {
-      setFeedback(res.message || 'Não foi possível carregar agora.');
-      return;
-    }
-    setTopUpOpen(false);
+  const handleConfirmTopUp = async () => {
+    setBusy(true);
     setFeedback('');
-    const costKz = Math.round(topUpUsd * card.exchangeRateKzPerUsd);
-    onCelebrate({
-      title: 'KAIU!',
-      amountLabel: `+${formatUsd(topUpUsd)}`,
-      recipientLabel: 'Cartão Virtual carregado',
-      subDetail: `Convertido de ${formatKz(costKz)}`,
-      voiceText: `KAIU! Carregou ${topUpUsd} dólares no teu Cartão Virtual.`,
-    });
+    try {
+      const res = await onTopUp(topUpUsd);
+      if (!res.ok) {
+        setFeedback(res.message || 'Não foi possível carregar agora.');
+        return;
+      }
+      setTopUpOpen(false);
+      const costKz = Math.round(topUpUsd * card.exchangeRateKzPerUsd);
+      onCelebrate({
+        title: 'KAIU!',
+        amountLabel: `+${formatUsd(topUpUsd)}`,
+        recipientLabel: 'Cartão Virtual carregado',
+        subDetail: `Convertido de ${formatKz(costKz)}`,
+        voiceText: `KAIU! Carregou ${topUpUsd} dólares no teu Cartão Virtual.`,
+      });
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const handleSimulateSpend = (label: string, amountUsd: number) => {
-    const res = onSpend(label, amountUsd);
-    if (!res.ok) {
-      setFeedback(res.message || 'Pagamento não concluído.');
-      return;
-    }
+  const handlePayService = async (label: string, amountUsd: number) => {
+    setBusy(true);
     setFeedback('');
-    onCelebrate({
-      title: 'KAIU!',
-      amountLabel: formatUsd(amountUsd),
-      recipientLabel: `Compra online • ${label}`,
-      subDetail: 'Pago com Cartão Virtual KAIU',
-      voiceText: `KAIU! Pagamento online em ${label} confirmado com sucesso.`,
-    });
+    try {
+      const res = await onSpend(label, amountUsd);
+      if (!res.ok) {
+        setFeedback(res.message || 'Pagamento não concluído.');
+        return;
+      }
+      onCelebrate({
+        title: 'KAIU!',
+        amountLabel: formatUsd(amountUsd),
+        recipientLabel: `Pagamento online • ${label}`,
+        subDetail: 'Pago com Cartão Virtual KAIU',
+        voiceText: `KAIU! Pagamento online em ${label} confirmado com sucesso.`,
+      });
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -114,13 +125,11 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
         </div>
       </div>
 
-      {/* Visual Virtual Card (Flat Verde Mulemba + Amarelo Caiu, no purple/bank blue!) */}
       <div
         className={`rounded-[26px] p-5 text-[#F7F5EF] relative overflow-hidden shadow-lg transition-opacity ${
           card.frozen ? 'bg-[#3C423B] opacity-90' : 'bg-[#0B6B3A]'
         }`}
       >
-        {/* Decorative flat geometric circle */}
         <div className="absolute -right-10 -top-10 w-36 h-36 rounded-full bg-[#08502B]/70 pointer-events-none" />
         <div className="absolute -right-4 bottom-8 w-16 h-16 rounded-full bg-[#FFC531]/20 pointer-events-none" />
 
@@ -162,7 +171,6 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
         </div>
       </div>
 
-      {/* Card actions */}
       <div className="grid grid-cols-3 gap-2.5">
         <button
           type="button"
@@ -196,7 +204,7 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
 
         <button
           type="button"
-          onClick={onToggleFreeze}
+          onClick={() => void onToggleFreeze()}
           className="min-h-[64px] rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] p-2.5 flex flex-col items-center justify-center gap-1 cursor-pointer"
         >
           {card.frozen ? (
@@ -210,7 +218,6 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
         </button>
       </div>
 
-      {/* Top up button */}
       <button
         type="button"
         onClick={() => {
@@ -229,24 +236,24 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
         </div>
       ) : null}
 
-      {/* Simulated online purchases */}
       <section className="rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] p-4 space-y-3">
         <div>
           <h2 className="font-display font-extrabold text-base text-[#131711]">
-            Testar compra online
+            Pagamentos rápidos online
           </h2>
           <p className="text-xs text-[#5A6056]">
-            Experimenta pagar num site internacional com o teu saldo USD
+            Usa o saldo em dólares do teu cartão em serviços internacionais
           </p>
         </div>
 
         <div className="space-y-2.5">
-          {DEMO_PURCHASES.map(({ label, desc, amountUsd, Icon }) => (
+          {ONLINE_SERVICES.map(({ label, desc, amountUsd, Icon }) => (
             <button
               key={label}
               type="button"
-              onClick={() => handleSimulateSpend(label, amountUsd)}
-              className="w-full min-h-[64px] rounded-2xl bg-[#F7F5EF] active:bg-[#E6F2EB] border border-[#E5DFD2] px-3.5 py-3 flex items-center justify-between gap-3 text-left cursor-pointer"
+              disabled={busy}
+              onClick={() => void handlePayService(label, amountUsd)}
+              className="w-full min-h-[64px] rounded-2xl bg-[#F7F5EF] active:bg-[#E6F2EB] border border-[#E5DFD2] px-3.5 py-3 flex items-center justify-between gap-3 text-left cursor-pointer disabled:opacity-60"
             >
               <div className="flex items-center gap-3 min-w-0">
                 <div className="w-10 h-10 rounded-xl bg-[#0B6B3A] text-[#FFC531] flex items-center justify-center shrink-0">
@@ -265,7 +272,6 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
         </div>
       </section>
 
-      {/* Top up USD modal */}
       {topUpOpen ? (
         <div
           className="fixed inset-0 z-50 bg-[#131711]/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
@@ -289,7 +295,8 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
             </div>
 
             <p className="text-xs text-[#5A6056]">
-              Câmbio simulado: <strong>$1 USD = {formatKz(card.exchangeRateKzPerUsd)}</strong> • Saldo principal: {formatKz(state.user.balanceKz)}
+              Câmbio: <strong>$1 USD = {formatKz(card.exchangeRateKzPerUsd)}</strong> • Saldo principal:{' '}
+              {formatKz(state.user.balanceKz)}
             </p>
 
             <div className="grid grid-cols-2 gap-2.5">
@@ -314,12 +321,17 @@ export const VirtualCardScreen: React.FC<VirtualCardScreenProps> = ({
               ))}
             </div>
 
+            {feedback ? (
+              <p className="text-xs font-semibold text-[#C83E2B]">{feedback}</p>
+            ) : null}
+
             <button
               type="button"
-              onClick={handleConfirmTopUp}
-              className="w-full min-h-[58px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base cursor-pointer"
+              disabled={busy}
+              onClick={() => void handleConfirmTopUp()}
+              className="w-full min-h-[58px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base cursor-pointer disabled:opacity-60"
             >
-              Carregar {formatUsd(topUpUsd)} agora
+              {busy ? 'A converter...' : `Carregar ${formatUsd(topUpUsd)} agora`}
             </button>
           </div>
         </div>

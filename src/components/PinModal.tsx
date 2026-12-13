@@ -1,13 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { Delete, ShieldCheck, X } from 'lucide-react';
+import { Delete, ShieldCheck, X, Loader2 } from 'lucide-react';
 
 interface PinModalProps {
   open: boolean;
-  expectedPin: string;
   title: string;
   summaryLine: string;
   amountLabel: string;
-  onConfirm: () => void;
+  onSubmitPin: (pin: string) => Promise<{ ok: boolean; message?: string }>;
   onCancel: () => void;
 }
 
@@ -15,44 +14,48 @@ const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'back'];
 
 export const PinModal: React.FC<PinModalProps> = ({
   open,
-  expectedPin,
   title,
   summaryLine,
   amountLabel,
-  onConfirm,
+  onSubmitPin,
   onCancel,
 }) => {
   const [digits, setDigits] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (open) {
       setDigits('');
       setErrorMsg('');
+      setSubmitting(false);
     }
   }, [open]);
 
   if (!open) return null;
 
-  const handleDigit = (d: string) => {
+  const handleDigit = async (d: string) => {
+    if (submitting || digits.length >= 4) return;
     setErrorMsg('');
-    if (digits.length >= 4) return;
     const next = digits + d;
     setDigits(next);
 
     if (next.length === 4) {
-      if (next === expectedPin) {
-        window.setTimeout(() => {
-          onConfirm();
-        }, 120);
-      } else {
-        setErrorMsg(`PIN errado. Tente outra vez (PIN de demonstração: ${expectedPin}).`);
-        window.setTimeout(() => setDigits(''), 380);
+      setSubmitting(true);
+      try {
+        const res = await onSubmitPin(next);
+        if (!res.ok) {
+          setErrorMsg(res.message || 'PIN errado. Tenta outra vez.');
+          setDigits('');
+        }
+      } finally {
+        setSubmitting(false);
       }
     }
   };
 
   const handleBack = () => {
+    if (submitting) return;
     setErrorMsg('');
     setDigits((prev) => prev.slice(0, -1));
   };
@@ -72,15 +75,15 @@ export const PinModal: React.FC<PinModalProps> = ({
           </div>
           <button
             type="button"
+            disabled={submitting}
             onClick={onCancel}
             aria-label="Fechar"
-            className="w-10 h-10 rounded-full bg-[#FFFFFF] border border-[#E5DFD2] flex items-center justify-center text-[#131711] cursor-pointer"
+            className="w-10 h-10 rounded-full bg-[#FFFFFF] border border-[#E5DFD2] flex items-center justify-center text-[#131711] cursor-pointer disabled:opacity-50"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Summary pill */}
         <div className="bg-[#FFFFFF] border border-[#E5DFD2] rounded-2xl p-4 mb-5 text-center">
           <p className="text-sm text-[#5A6056] font-medium">{summaryLine}</p>
           <p className="font-display font-extrabold text-2xl text-[#131711] tabular-nums mt-0.5">
@@ -89,10 +92,9 @@ export const PinModal: React.FC<PinModalProps> = ({
         </div>
 
         <p className="text-center text-sm font-semibold text-[#131711] mb-3">
-          Escreve o teu PIN de 4 números
+          {submitting ? 'A confirmar com segurança...' : 'Escreve o teu PIN de 4 números'}
         </p>
 
-        {/* PIN dots */}
         <div className="flex items-center justify-center gap-4 mb-2">
           {[0, 1, 2, 3].map((idx) => {
             const filled = idx < digits.length;
@@ -107,7 +109,11 @@ export const PinModal: React.FC<PinModalProps> = ({
                       : 'border-[#D4CEBE] bg-[#FFFFFF]'
                 }`}
               >
-                {filled ? <span className="w-3.5 h-3.5 rounded-full bg-[#FFC531]" /> : null}
+                {submitting && idx === 3 ? (
+                  <Loader2 className="w-5 h-5 text-[#FFC531] animate-spin" />
+                ) : filled ? (
+                  <span className="w-3.5 h-3.5 rounded-full bg-[#FFC531]" />
+                ) : null}
               </div>
             );
           })}
@@ -118,25 +124,23 @@ export const PinModal: React.FC<PinModalProps> = ({
             <p className="text-xs font-semibold text-[#C83E2B] text-center">{errorMsg}</p>
           ) : (
             <p className="text-xs text-[#5A6056] text-center">
-              PIN da conta de demonstração: <strong className="text-[#131711]">{expectedPin}</strong>
+              O teu PIN protege cada operação na KAIU
             </p>
           )}
         </div>
 
-        {/* Big comfortable keypad */}
         <div className="grid grid-cols-3 gap-2.5">
           {KEYS.map((key, i) => {
-            if (key === '') {
-              return <div key={`empty-${i}`} />;
-            }
+            if (key === '') return <div key={`empty-${i}`} />;
             if (key === 'back') {
               return (
                 <button
                   key="back"
                   type="button"
+                  disabled={submitting}
                   onClick={handleBack}
                   aria-label="Apagar número"
-                  className="min-h-[58px] rounded-2xl bg-[#EAE5D9] active:bg-[#DDD6C6] flex items-center justify-center text-[#131711] cursor-pointer"
+                  className="min-h-[58px] rounded-2xl bg-[#EAE5D9] active:bg-[#DDD6C6] flex items-center justify-center text-[#131711] cursor-pointer disabled:opacity-50"
                 >
                   <Delete className="w-6 h-6" />
                 </button>
@@ -146,8 +150,9 @@ export const PinModal: React.FC<PinModalProps> = ({
               <button
                 key={key}
                 type="button"
-                onClick={() => handleDigit(key)}
-                className="min-h-[58px] rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] active:bg-[#E6F2EB] font-display font-extrabold text-2xl text-[#131711] cursor-pointer shadow-xs"
+                disabled={submitting}
+                onClick={() => void handleDigit(key)}
+                className="min-h-[58px] rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] active:bg-[#E6F2EB] font-display font-extrabold text-2xl text-[#131711] cursor-pointer shadow-xs disabled:opacity-50"
               >
                 {key}
               </button>

@@ -1,43 +1,158 @@
-import React, { useState } from 'react';
-import { ArrowLeft, ScanLine, Store, WifiOff, CheckCircle2 } from 'lucide-react';
-import { KaiuCelebration, KaiuState, Merchant } from '../types/kaiu';
-import { formatKz, formatKzNumber } from '../utils/format';
+import React, { useState, useRef, useEffect } from 'react';
+import {
+  ArrowLeft,
+  ScanLine,
+  Store,
+  WifiOff,
+  CheckCircle2,
+  Camera,
+  CameraOff,
+} from 'lucide-react';
+import { ActionResult, KaiuCelebration, KaiuState, Merchant } from '../types/kaiu';
+import { extractLocalDigits, formatKz, formatKzNumber } from '../utils/format';
 import { PinModal } from '../components/PinModal';
 
 interface PayMerchantScreenProps {
   state: KaiuState;
   onBack: () => void;
+  onScanUserPayment: (phoneDigits: string, amountKz?: number) => void;
   onPayMerchant: (params: {
     merchantName: string;
     location: string;
     amountKz: number;
-  }) => { ok: boolean; message?: string };
+    pin: string;
+  }) => Promise<ActionResult>;
   onCelebrate: (c: KaiuCelebration) => void;
+}
+
+function parseKaiuQrPayload(raw: string): { phoneDigits?: string; amountKz?: number } | null {
+  try {
+    const trimmed = raw.trim();
+    if (trimmed.includes('pay=')) {
+      const url = new URL(trimmed);
+      const p = extractLocalDigits(url.searchParams.get('pay') || '');
+      const amt = Number(url.searchParams.get('amount') || '0') || undefined;
+      if (p.length === 9) return { phoneDigits: p, amountKz: amt };
+    }
+    if (trimmed.startsWith('kaiu://pay/')) {
+      const url = new URL(trimmed.replace('kaiu://', 'https://kaiu.app/'));
+      const p = extractLocalDigits(url.pathname);
+      const amt = Number(url.searchParams.get('amount') || '0') || undefined;
+      if (p.length === 9) return { phoneDigits: p, amountKz: amt };
+    }
+    const onlyDigits = extractLocalDigits(trimmed);
+    if (onlyDigits.length === 9) {
+      return { phoneDigits: onlyDigits };
+    }
+  } catch {
+    // ignore invalid QR strings
+  }
+  return null;
 }
 
 export const PayMerchantScreen: React.FC<PayMerchantScreenProps> = ({
   state,
   onBack,
+  onScanUserPayment,
   onPayMerchant,
   onCelebrate,
 }) => {
   const [selectedMerchant, setSelectedMerchant] = useState<Merchant | null>(null);
-  const [scanning, setScanning] = useState(false);
   const [amountText, setAmountText] = useState('');
   const [error, setError] = useState('');
   const [pinOpen, setPinOpen] = useState(false);
 
+  // Real camera QR scanner state
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraMessage, setCameraMessage] = useState('');
+
   const numericAmount = Number(amountText.replace(/\D/g, '')) || 0;
   const isOffline = state.connectionMode === 'offline';
 
-  const triggerSimulatedScan = (merchant: Merchant) => {
-    setScanning(true);
+  const stopCamera = () => {
+    if (streamRef.current) {
+      for (const track of streamRef.current.getTracks()) {
+        track.stop();
+      }
+      streamRef.current = null;
+    }
+    setCameraActive(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      stopCamera();
+    };
+  }, []);
+
+  const startCameraScanner = async () => {
+    setCameraMessage('');
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraMessage('Este navegador não permite abrir a câmara. Escolhe uma banca abaixo ou usa Enviar.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      setCameraActive(true);
+      window.setTimeout(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          void videoRef.current.play();
+        }
+      }, 60);
+
+      // Use native BarcodeDetector if available (Chrome / Android / Edge)
+      const BarcodeDetectorCtor = (
+        window as unknown as {
+          BarcodeDetector?: new (opts: { formats: string[] }) => {
+            detect: (src: HTMLVideoElement) => Promise<Array<{ rawValue?: string }>>;
+          };
+        }
+      ).BarcodeDetector;
+
+      if (BarcodeDetectorCtor) {
+        const detector = new BarcodeDetectorCtor({ formats: ['qr_code'] });
+        const scanLoop = async () => {
+          if (!streamRef.current || !videoRef.current) return;
+          try {
+            const codes = await detector.detect(videoRef.current);
+            if (codes.length > 0 && codes[0].rawValue) {
+              const parsed = parseKaiuQrPayload(codes[0].rawValue);
+              if (parsed?.phoneDigits) {
+                stopCamera();
+                onScanUserPayment(parsed.phoneDigits, parsed.amountKz);
+                return;
+              }
+            }
+          } catch {
+            // frame not ready yet
+          }
+          if (streamRef.current) {
+            window.setTimeout(() => void scanLoop(), 350);
+          }
+        };
+        window.setTimeout(() => void scanLoop(), 500);
+      } else {
+        setCameraMessage(
+          'Câmara aberta! Em iPhone/Safari podes ler o QR com a câmara normal do telemóvel que abre a KAIU directo.'
+        );
+      }
+    } catch {
+      setCameraMessage('Permite o acesso à câmara no telemóvel ou escolhe um comerciante abaixo.');
+    }
+  };
+
+  const openMerchant = (merchant: Merchant) => {
+    stopCamera();
+    setSelectedMerchant(merchant);
+    setAmountText(String(merchant.suggestedAmountKz));
     setError('');
-    window.setTimeout(() => {
-      setScanning(false);
-      setSelectedMerchant(merchant);
-      setAmountText(String(merchant.suggestedAmountKz));
-    }, 550);
   };
 
   const handleAskPin = () => {
@@ -61,18 +176,18 @@ export const PayMerchantScreen: React.FC<PayMerchantScreenProps> = ({
     setPinOpen(true);
   };
 
-  const confirmPayment = () => {
-    if (!selectedMerchant) return;
-    setPinOpen(false);
-    const res = onPayMerchant({
+  const handleConfirmPin = async (pin: string) => {
+    if (!selectedMerchant) return { ok: false, message: 'Comerciante não seleccionado.' };
+    const res = await onPayMerchant({
       merchantName: selectedMerchant.name,
       location: selectedMerchant.location,
       amountKz: numericAmount,
+      pin,
     });
     if (!res.ok) {
-      setError(res.message || 'Não foi possível concluir o pagamento.');
-      return;
+      return { ok: false, message: res.message || 'Não foi possível concluir o pagamento.' };
     }
+    setPinOpen(false);
     onCelebrate({
       title: 'KAIU!',
       amountLabel: formatKz(numericAmount),
@@ -82,9 +197,9 @@ export const PayMerchantScreen: React.FC<PayMerchantScreenProps> = ({
       voiceText: `KAIU! Pagou ${formatKzNumber(numericAmount)} Kwanzas em ${selectedMerchant.name}.`,
     });
     setSelectedMerchant(null);
+    return { ok: true };
   };
 
-  // Step 2: Merchant QR decoded -> confirm amount & PIN
   if (selectedMerchant) {
     return (
       <div className="px-4 pt-4 pb-6 space-y-5">
@@ -168,24 +283,25 @@ export const PayMerchantScreen: React.FC<PayMerchantScreenProps> = ({
 
         <PinModal
           open={pinOpen}
-          expectedPin={state.user.pin}
           title="Pagar comerciante"
           summaryLine={selectedMerchant.name}
           amountLabel={formatKz(numericAmount)}
-          onConfirm={confirmPayment}
+          onSubmitPin={handleConfirmPin}
           onCancel={() => setPinOpen(false)}
         />
       </div>
     );
   }
 
-  // Step 1: Simulated QR Scanner
   return (
     <div className="px-4 pt-4 pb-6 space-y-5">
       <div className="flex items-center gap-3">
         <button
           type="button"
-          onClick={onBack}
+          onClick={() => {
+            stopCamera();
+            onBack();
+          }}
           aria-label="Voltar"
           className="w-11 h-11 rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] flex items-center justify-center cursor-pointer"
         >
@@ -193,52 +309,77 @@ export const PayMerchantScreen: React.FC<PayMerchantScreenProps> = ({
         </button>
         <div>
           <h1 className="font-display font-extrabold text-xl text-[#131711]">
-            Pagar comerciante
+            Pagar por QR
           </h1>
           <p className="text-xs text-[#5A6056]">
-            Aponta para o QR da banca ou loja
+            Lê o código QR de outro telemóvel KAIU ou escolhe uma banca
           </p>
         </div>
       </div>
 
-      {/* Simulated camera viewfinder */}
+      {/* Real camera QR scanner card */}
       <div className="rounded-[28px] bg-[#131711] p-5 text-center relative overflow-hidden">
-        <div className="relative mx-auto w-52 h-52 rounded-3xl border-2 border-[#F7F5EF]/25 bg-[#1E241C] flex flex-col items-center justify-center overflow-hidden">
-          {/* Corner markers in Amarelo Caiu */}
-          <span className="absolute top-3 left-3 w-7 h-7 border-t-4 border-l-4 border-[#FFC531] rounded-tl-xl" />
-          <span className="absolute top-3 right-3 w-7 h-7 border-t-4 border-r-4 border-[#FFC531] rounded-tr-xl" />
-          <span className="absolute bottom-3 left-3 w-7 h-7 border-b-4 border-l-4 border-[#FFC531] rounded-bl-xl" />
-          <span className="absolute bottom-3 right-3 w-7 h-7 border-b-4 border-r-4 border-[#FFC531] rounded-br-xl" />
+        <div className="relative mx-auto w-56 h-56 rounded-3xl border-2 border-[#F7F5EF]/25 bg-[#1E241C] flex flex-col items-center justify-center overflow-hidden">
+          {cameraActive ? (
+            <video
+              ref={videoRef}
+              playsInline
+              muted
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <>
+              <ScanLine className="w-14 h-14 text-[#F7F5EF]/50 mb-2" />
+              <p className="text-xs font-bold text-[#F7F5EF]/80 px-4">
+                Aponta a câmara para o QR KAIU
+              </p>
+            </>
+          )}
 
-          {/* Sweeping laser line */}
-          <div className="absolute top-4 left-4 right-4 h-1 rounded-full bg-[#FFC531] shadow-[0_0_12px_#FFC531] animate-scan-line" />
+          <span className="absolute top-3 left-3 w-7 h-7 border-t-4 border-l-4 border-[#FFC531] rounded-tl-xl pointer-events-none" />
+          <span className="absolute top-3 right-3 w-7 h-7 border-t-4 border-r-4 border-[#FFC531] rounded-tr-xl pointer-events-none" />
+          <span className="absolute bottom-3 left-3 w-7 h-7 border-b-4 border-l-4 border-[#FFC531] rounded-bl-xl pointer-events-none" />
+          <span className="absolute bottom-3 right-3 w-7 h-7 border-b-4 border-r-4 border-[#FFC531] rounded-br-xl pointer-events-none" />
 
-          <ScanLine className="w-14 h-14 text-[#F7F5EF]/50 mb-2" />
-          <p className="text-xs font-bold text-[#F7F5EF]/80 px-4">
-            {scanning ? 'A ler código QR...' : 'Câmara simulada pronta'}
-          </p>
+          {cameraActive ? (
+            <div className="absolute top-4 left-4 right-4 h-1 rounded-full bg-[#FFC531] shadow-[0_0_12px_#FFC531] animate-scan-line pointer-events-none" />
+          ) : null}
         </div>
+
+        {cameraMessage ? (
+          <p className="text-xs text-[#FFC531] mt-3 leading-relaxed">{cameraMessage}</p>
+        ) : null}
 
         <button
           type="button"
-          onClick={() => triggerSimulatedScan(state.merchants[0])}
-          className="mt-4 w-full min-h-[54px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base cursor-pointer"
+          onClick={() => (cameraActive ? stopCamera() : void startCameraScanner())}
+          className="mt-4 w-full min-h-[54px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base flex items-center justify-center gap-2 cursor-pointer"
         >
-          {scanning ? 'A confirmar banca...' : 'Simular leitura de QR agora'}
+          {cameraActive ? (
+            <>
+              <CameraOff className="w-5 h-5" />
+              <span>Fechar câmara</span>
+            </>
+          ) : (
+            <>
+              <Camera className="w-5 h-5" />
+              <span>Abrir câmara para ler QR</span>
+            </>
+          )}
         </button>
       </div>
 
-      {/* Quick merchant QR presets */}
+      {/* Nearby verified merchants */}
       <section className="space-y-2.5">
         <h2 className="font-display font-extrabold text-sm text-[#131711]">
-          Ou toca num comerciante perto de ti
+          Comerciantes registados perto de ti
         </h2>
         <div className="space-y-2.5">
           {state.merchants.map((merchant) => (
             <button
               key={merchant.id}
               type="button"
-              onClick={() => triggerSimulatedScan(merchant)}
+              onClick={() => openMerchant(merchant)}
               className="w-full min-h-[70px] rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] active:bg-[#E6F2EB] p-3.5 flex items-center justify-between gap-3 text-left cursor-pointer"
             >
               <div className="flex items-center gap-3 min-w-0">
@@ -254,8 +395,8 @@ export const PayMerchantScreen: React.FC<PayMerchantScreenProps> = ({
                   </p>
                 </div>
               </div>
-              <span className="font-display font-extrabold text-sm text-[#0B6B3A] tabular-nums shrink-0">
-                {formatKz(merchant.suggestedAmountKz)}
+              <span className="font-display font-extrabold text-xs text-[#0B6B3A] shrink-0">
+                Pagar
               </span>
             </button>
           ))}

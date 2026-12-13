@@ -29,7 +29,7 @@ export type TransactionType =
 export interface UserProfile {
   name: string;
   phone: string;
-  pin: string;
+  digits: string;
   balanceKz: number;
   offlineBalanceKz: number;
   onboarded: boolean;
@@ -67,6 +67,7 @@ export interface Merchant {
 
 export interface KixikilaMember {
   id: string;
+  digits: string;
   name: string;
   phone: string;
   order: number;
@@ -77,11 +78,13 @@ export interface KixikilaMember {
 
 export interface KixikilaGroup {
   id: string;
+  inviteCode: string;
   name: string;
   contributionKz: number;
   frequency: 'semanal' | 'mensal';
   nextPayoutDate: string;
   currentRound: number;
+  creatorDigits: string;
   members: KixikilaMember[];
 }
 
@@ -101,13 +104,24 @@ export interface Transaction {
   type: TransactionType;
   title: string;
   subtitle: string;
-  amountKz: number; // positive = inflow, negative = outflow
+  amountKz: number;
   amountUsd?: number;
   createdAt: string;
   isOffline: boolean;
   viaUssd?: boolean;
   source: 'principal' | 'offline_pocket' | 'virtual_card';
   pickupCode?: string;
+}
+
+export interface PendingOfflineOp {
+  id: string;
+  kind: 'transfer' | 'pay_merchant';
+  recipientPhone?: string;
+  recipientName?: string;
+  merchantName?: string;
+  location?: string;
+  amountKz: number;
+  createdAt: string;
 }
 
 export interface KaiuCelebration {
@@ -122,6 +136,7 @@ export interface KaiuCelebration {
 
 export interface KaiuState {
   version: number;
+  token: string | null;
   user: UserProfile;
   connectionMode: ConnectionMode;
   hideBalances: boolean;
@@ -131,4 +146,17 @@ export interface KaiuState {
   groups: KixikilaGroup[];
   virtualCard: VirtualCard;
   transactions: Transaction[];
+  pendingOfflineOps: PendingOfflineOp[];
+  lastSyncedAt: string | null;
+}
+
+export interface ActionResult {
+  ok: boolean;
+  message?: string;
+  transaction?: Transaction;
+  pickupCode?: string;
+  recipientName?: string;
+  recipientRegistered?: boolean;
+  payoutRecipientName?: string;
+  group?: KixikilaGroup;
 }

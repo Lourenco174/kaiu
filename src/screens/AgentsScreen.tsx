@@ -7,7 +7,7 @@ import {
   Store,
   X,
 } from 'lucide-react';
-import { AgentLocation, KaiuCelebration, KaiuState } from '../types/kaiu';
+import { ActionResult, AgentLocation, KaiuCelebration, KaiuState } from '../types/kaiu';
 import { formatKz, formatKzNumber } from '../utils/format';
 import { PinModal } from '../components/PinModal';
 
@@ -18,11 +18,12 @@ interface AgentsScreenProps {
     agentName: string;
     market: string;
     amountKz: number;
-  }) => { ok: boolean; message?: string; pickupCode?: string };
+    pin: string;
+  }) => Promise<ActionResult>;
   onCelebrate: (c: KaiuCelebration) => void;
 }
 
-const PRESETS = [5000, 10000, 20000, 50000];
+const PRESETS = [5000, 10000, 25000, 50000];
 
 export const AgentsScreen: React.FC<AgentsScreenProps> = ({
   state,
@@ -58,20 +59,20 @@ export const AgentsScreen: React.FC<AgentsScreenProps> = ({
     setPinOpen(true);
   };
 
-  const handleConfirmPin = () => {
-    if (!activeAgent) return;
-    setPinOpen(false);
-    const res = onAgentOperation({
+  const handleConfirmPin = async (pin: string) => {
+    if (!activeAgent) return { ok: false, message: 'Agente não seleccionado.' };
+    const res = await onAgentOperation({
       mode: opMode,
       agentName: activeAgent.name,
       market: activeAgent.market,
       amountKz: numericAmount,
+      pin,
     });
     if (!res.ok) {
-      setError(res.message || 'Não foi possível concluir a operação.');
-      return;
+      return { ok: false, message: res.message || 'Não foi possível concluir a operação.' };
     }
 
+    setPinOpen(false);
     const isDeposit = opMode === 'deposit';
     onCelebrate({
       title: 'KAIU!',
@@ -90,6 +91,7 @@ export const AgentsScreen: React.FC<AgentsScreenProps> = ({
     });
 
     setActiveAgent(null);
+    return { ok: true };
   };
 
   return (
@@ -103,7 +105,6 @@ export const AgentsScreen: React.FC<AgentsScreenProps> = ({
         </p>
       </div>
 
-      {/* Summary highlight */}
       <div className="rounded-2xl bg-[#E6F2EB] border border-[#0B6B3A]/20 px-4 py-3 flex items-center gap-3">
         <div className="w-10 h-10 rounded-xl bg-[#0B6B3A] text-[#FFC531] flex items-center justify-center shrink-0">
           <MapPin className="w-5 h-5" />
@@ -113,7 +114,6 @@ export const AgentsScreen: React.FC<AgentsScreenProps> = ({
         </p>
       </div>
 
-      {/* Agent cards */}
       <div className="space-y-3">
         {state.agents.map((agent) => (
           <article
@@ -172,7 +172,6 @@ export const AgentsScreen: React.FC<AgentsScreenProps> = ({
         ))}
       </div>
 
-      {/* Agent Deposit / Withdraw Bottom Sheet */}
       {activeAgent ? (
         <div
           className="fixed inset-0 z-50 bg-[#131711]/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
@@ -245,7 +244,8 @@ export const AgentsScreen: React.FC<AgentsScreenProps> = ({
 
             {opMode === 'withdraw' ? (
               <p className="text-xs text-center text-[#5A6056]">
-                Saldo principal disponível: <strong className="text-[#131711]">{formatKz(state.user.balanceKz)}</strong>
+                Saldo principal disponível:{' '}
+                <strong className="text-[#131711]">{formatKz(state.user.balanceKz)}</strong>
               </p>
             ) : null}
 
@@ -268,11 +268,10 @@ export const AgentsScreen: React.FC<AgentsScreenProps> = ({
 
       <PinModal
         open={pinOpen}
-        expectedPin={state.user.pin}
         title={opMode === 'deposit' ? 'Confirmar depósito' : 'Confirmar levantamento'}
         summaryLine={activeAgent ? `${activeAgent.name} (${activeAgent.market})` : ''}
         amountLabel={formatKz(numericAmount)}
-        onConfirm={handleConfirmPin}
+        onSubmitPin={handleConfirmPin}
         onCancel={() => setPinOpen(false)}
       />
     </div>

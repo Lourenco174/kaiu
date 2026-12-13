@@ -1,34 +1,43 @@
 import React, { useState, useEffect } from 'react';
 import { Signal, WifiOff, X } from 'lucide-react';
-import { KaiuState } from '../types/kaiu';
-import { resolveRecipientName } from '../data/seed';
+import { ActionResult, KaiuState } from '../types/kaiu';
 import { extractLocalDigits, formatKz, normalizeAngolanPhone } from '../utils/format';
 
 interface UssdModalProps {
   open: boolean;
   state: KaiuState;
   onClose: () => void;
+  onLookupRecipient: (phone: string) => Promise<{
+    ok: boolean;
+    registered?: boolean;
+    name?: string;
+    phone?: string;
+    message?: string;
+  }>;
   onSend: (params: {
     recipientName: string;
     recipientPhone: string;
     amountKz: number;
+    pin: string;
     useOfflinePocket?: boolean;
     viaUssd?: boolean;
-  }) => { ok: boolean; message?: string };
+  }) => Promise<ActionResult>;
   onPayMerchant: (params: {
     merchantName: string;
     location: string;
     amountKz: number;
+    pin: string;
     viaUssd?: boolean;
-  }) => { ok: boolean; message?: string };
+  }) => Promise<ActionResult>;
   onAgentOp: (params: {
     mode: 'deposit' | 'withdraw';
     agentName: string;
     market: string;
     amountKz: number;
+    pin: string;
     viaUssd?: boolean;
-  }) => { ok: boolean; message?: string; pickupCode?: string };
-  onPayKixikila: (groupId: string, viaUssd: boolean) => { ok: boolean; message?: string };
+  }) => Promise<ActionResult>;
+  onPayKixikila: (groupId: string, pin: string, viaUssd: boolean) => Promise<ActionResult>;
 }
 
 type UssdStep =
@@ -51,6 +60,7 @@ export const UssdModal: React.FC<UssdModalProps> = ({
   open,
   state,
   onClose,
+  onLookupRecipient,
   onSend,
   onPayMerchant,
   onAgentOp,
@@ -58,10 +68,10 @@ export const UssdModal: React.FC<UssdModalProps> = ({
 }) => {
   const [step, setStep] = useState<UssdStep>('menu');
   const [input, setInput] = useState('');
+  const [busy, setBusy] = useState(false);
   const [statusError, setStatusError] = useState('');
   const [resultText, setResultText] = useState('');
 
-  // Draft values inside USSD session
   const [draftPhone, setDraftPhone] = useState('');
   const [draftName, setDraftName] = useState('');
   const [draftAmount, setDraftAmount] = useState(0);
@@ -74,6 +84,7 @@ export const UssdModal: React.FC<UssdModalProps> = ({
       setInput('');
       setStatusError('');
       setResultText('');
+      setBusy(false);
     }
   }, [open]);
 
@@ -83,8 +94,12 @@ export const UssdModal: React.FC<UssdModalProps> = ({
   const nextRecipient = firstGroup
     ? firstGroup.members.find((m) => !m.receivedPayout) || firstGroup.members[0]
     : null;
+  const quickContacts = state.contacts.slice(0, 3);
 
-  const getScreenContent = (): { text: string; quickOptions?: Array<{ label: string; value: string }> } => {
+  const getScreenContent = (): {
+    text: string;
+    quickOptions?: Array<{ label: string; value: string }>;
+  } => {
     switch (step) {
       case 'menu':
         return {
@@ -118,16 +133,19 @@ export const UssdModal: React.FC<UssdModalProps> = ({
         return {
           text:
             `KAIU *404# — Enviar Dinheiro\n` +
-            `Bolso Offline: ${formatKz(state.user.offlineBalanceKz)}\n\n` +
-            `Escreve o número (9 dígitos) ou escolhe:\n` +
-            `1. Adão Miguel (923412890)\n` +
-            `2. Luísa Manuel (924781305)\n` +
-            `3. José Miguel (931550112)\n` +
-            `0. Voltar`,
+            `Escreve os 9 dígitos do número:\n` +
+            (quickContacts.length > 0
+              ? `\nOu escolhe:\n` +
+                quickContacts
+                  .map((c, idx) => `${idx + 1}. ${c.name} (${extractLocalDigits(c.phone)})`)
+                  .join('\n')
+              : '') +
+            `\n0. Voltar`,
           quickOptions: [
-            { label: '1. Adão', value: '1' },
-            { label: '2. Luísa', value: '2' },
-            { label: '3. José', value: '3' },
+            ...quickContacts.map((c, idx) => ({
+              label: `${idx + 1}. ${c.name.split(' ')[0]}`,
+              value: String(idx + 1),
+            })),
             { label: '0. Voltar', value: '0' },
           ],
         };
@@ -137,7 +155,8 @@ export const UssdModal: React.FC<UssdModalProps> = ({
             `KAIU *404# — Enviar para:\n` +
             `${draftName} (${draftPhone})\n\n` +
             `Escreve o valor em Kz (ex: 2000)\n` +
-            `Disponível no Bolso Offline: ${formatKz(state.user.offlineBalanceKz)}\n` +
+            `Saldo Principal: ${formatKz(state.user.balanceKz)}\n` +
+            `Bolso Offline: ${formatKz(state.user.offlineBalanceKz)}\n` +
             `0. Voltar`,
           quickOptions: [
             { label: '1000 Kz', value: '1000' },
@@ -153,11 +172,8 @@ export const UssdModal: React.FC<UssdModalProps> = ({
             `Destinatário: ${draftName}\n` +
             `Número: ${draftPhone}\n` +
             `Valor: ${formatKz(draftAmount)} (Taxa 0 Kz)\n\n` +
-            `Escreve o teu PIN de 4 números (demo: ${state.user.pin}):`,
-          quickOptions: [
-            { label: `PIN ${state.user.pin}`, value: state.user.pin },
-            { label: '0. Cancelar', value: '0' },
-          ],
+            `Escreve o teu PIN de 4 números:`,
+          quickOptions: [{ label: '0. Cancelar', value: '0' }],
         };
       case 'pay_merchant':
         return {
@@ -182,7 +198,7 @@ export const UssdModal: React.FC<UssdModalProps> = ({
           text:
             `KAIU *404# — Pagar em:\n` +
             `${m.name}\n\n` +
-            `Escreve o valor em Kz (sugerido: ${m.suggestedAmountKz}):\n` +
+            `Escreve o valor em Kz:\n` +
             `0. Voltar`,
           quickOptions: [
             { label: `${m.suggestedAmountKz} Kz`, value: String(m.suggestedAmountKz) },
@@ -198,11 +214,8 @@ export const UssdModal: React.FC<UssdModalProps> = ({
             `KAIU *404# — Confirmar pagamento:\n` +
             `Comerciante: ${m.name}\n` +
             `Valor: ${formatKz(draftAmount)}\n\n` +
-            `Escreve o teu PIN (demo: ${state.user.pin}):`,
-          quickOptions: [
-            { label: `PIN ${state.user.pin}`, value: state.user.pin },
-            { label: '0. Cancelar', value: '0' },
-          ],
+            `Escreve o teu PIN de 4 números:`,
+          quickOptions: [{ label: '0. Cancelar', value: '0' }],
         };
       }
       case 'agent_mode':
@@ -237,11 +250,8 @@ export const UssdModal: React.FC<UssdModalProps> = ({
             `KAIU *404# — Confirmar no Agente:\n` +
             `${draftAgentMode === 'deposit' ? 'Depósito' : 'Levantamento'} de ${formatKz(draftAmount)}\n` +
             `Local: Mercado dos Congolenses\n\n` +
-            `Escreve o teu PIN (demo: ${state.user.pin}):`,
-          quickOptions: [
-            { label: `PIN ${state.user.pin}`, value: state.user.pin },
-            { label: '0. Cancelar', value: '0' },
-          ],
+            `Escreve o teu PIN de 4 números:`,
+          quickOptions: [{ label: '0. Cancelar', value: '0' }],
         };
       case 'kixikila':
         return {
@@ -251,7 +261,7 @@ export const UssdModal: React.FC<UssdModalProps> = ({
               `Próximo a receber: ${nextRecipient?.name || '-'}\n\n` +
               `1. Pagar a minha cota (${formatKz(firstGroup.contributionKz)})\n` +
               `0. Voltar`
-            : `Sem grupos activos.\n0. Voltar`,
+            : `Ainda não estás numa Kixikila.\nCria ou entra com código na aba Grupos.\n\n0. Voltar`,
           quickOptions: firstGroup
             ? [
                 { label: '1. Pagar cota', value: '1' },
@@ -265,11 +275,8 @@ export const UssdModal: React.FC<UssdModalProps> = ({
             `KAIU *404# — Confirmar Kixikila\n` +
             `${firstGroup?.name}\n` +
             `Valor: ${formatKz(firstGroup?.contributionKz || 0)}\n\n` +
-            `Escreve o teu PIN (demo: ${state.user.pin}):`,
-          quickOptions: [
-            { label: `PIN ${state.user.pin}`, value: state.user.pin },
-            { label: '0. Cancelar', value: '0' },
-          ],
+            `Escreve o teu PIN de 4 números:`,
+          quickOptions: [{ label: '0. Cancelar', value: '0' }],
         };
       case 'result':
         return {
@@ -279,7 +286,8 @@ export const UssdModal: React.FC<UssdModalProps> = ({
     }
   };
 
-  const handleSubmitValue = (rawVal: string) => {
+  const handleSubmitValue = async (rawVal: string) => {
+    if (busy) return;
     const val = rawVal.trim();
     setStatusError('');
     setInput('');
@@ -306,24 +314,32 @@ export const UssdModal: React.FC<UssdModalProps> = ({
     }
 
     if (step === 'send_phone') {
-      const quickContacts = state.contacts.filter((c) => !c.isSelf);
-      if (val === '1' || val === '2' || val === '3') {
-        const c = quickContacts[Number(val) - 1];
-        if (c) {
-          setDraftName(c.name);
-          setDraftPhone(c.phone);
-          setStep('send_amount');
-          return;
-        }
-      }
-      const digits = extractLocalDigits(val);
-      if (digits.length < 9) {
-        setStatusError('Escreve 1, 2, 3 ou um número com 9 dígitos.');
+      const idx = Number(val) - 1;
+      if (val.length === 1 && idx >= 0 && idx < quickContacts.length) {
+        const c = quickContacts[idx];
+        setDraftName(c.name);
+        setDraftPhone(c.phone);
+        setStep('send_amount');
         return;
       }
-      setDraftPhone(normalizeAngolanPhone(digits));
-      setDraftName(resolveRecipientName(digits));
-      setStep('send_amount');
+      const digits = extractLocalDigits(val);
+      if (digits.length !== 9) {
+        setStatusError('Escreve um número com 9 dígitos ou escolhe uma opção.');
+        return;
+      }
+      setBusy(true);
+      try {
+        const lookup = await onLookupRecipient(digits);
+        if (!lookup.ok) {
+          setStatusError(lookup.message || 'Número inválido.');
+          return;
+        }
+        setDraftPhone(lookup.phone || normalizeAngolanPhone(digits));
+        setDraftName(lookup.name || normalizeAngolanPhone(digits));
+        setStep('send_amount');
+      } finally {
+        setBusy(false);
+      }
       return;
     }
 
@@ -339,23 +355,32 @@ export const UssdModal: React.FC<UssdModalProps> = ({
     }
 
     if (step === 'send_pin') {
-      if (val !== state.user.pin) {
-        setStatusError(`PIN errado. Tenta outra vez (demo: ${state.user.pin}).`);
+      if (!/^\d{4}$/.test(val)) {
+        setStatusError('Escreve o teu PIN de 4 números.');
         return;
       }
-      const res = onSend({
-        recipientName: draftName,
-        recipientPhone: draftPhone,
-        amountKz: draftAmount,
-        useOfflinePocket: true,
-        viaUssd: true,
-      });
-      setResultText(
-        res.ok
-          ? `KAIU! Enviado sem internet:\n${formatKz(draftAmount)} para ${draftName}.\nRegistado no histórico com selo Offline.`
-          : `Aviso: ${res.message}`
-      );
-      setStep('result');
+      setBusy(true);
+      try {
+        const useOffline = state.user.offlineBalanceKz >= draftAmount;
+        const res = await onSend({
+          recipientName: draftName,
+          recipientPhone: draftPhone,
+          amountKz: draftAmount,
+          pin: val,
+          useOfflinePocket: useOffline,
+          viaUssd: true,
+        });
+        if (!res.ok) {
+          setStatusError(res.message || 'Não foi possível enviar.');
+          return;
+        }
+        setResultText(
+          `KAIU! Enviado via *404#:\n${formatKz(draftAmount)} para ${res.recipientName || draftName}.\nRegistado no histórico com selo Offline.`
+        );
+        setStep('result');
+      } finally {
+        setBusy(false);
+      }
       return;
     }
 
@@ -382,23 +407,31 @@ export const UssdModal: React.FC<UssdModalProps> = ({
     }
 
     if (step === 'pay_pin') {
-      if (val !== state.user.pin) {
-        setStatusError(`PIN errado (demo: ${state.user.pin}).`);
+      if (!/^\d{4}$/.test(val)) {
+        setStatusError('Escreve o teu PIN de 4 números.');
         return;
       }
-      const m = state.merchants[draftMerchantIdx];
-      const res = onPayMerchant({
-        merchantName: m.name,
-        location: m.location,
-        amountKz: draftAmount,
-        viaUssd: true,
-      });
-      setResultText(
-        res.ok
-          ? `KAIU! Pago via *404#:\n${formatKz(draftAmount)} em ${m.name}.\nMarcado como Offline no histórico.`
-          : `Aviso: ${res.message}`
-      );
-      setStep('result');
+      setBusy(true);
+      try {
+        const m = state.merchants[draftMerchantIdx];
+        const res = await onPayMerchant({
+          merchantName: m.name,
+          location: m.location,
+          amountKz: draftAmount,
+          pin: val,
+          viaUssd: true,
+        });
+        if (!res.ok) {
+          setStatusError(res.message || 'Pagamento não concluído.');
+          return;
+        }
+        setResultText(
+          `KAIU! Pago via *404#:\n${formatKz(draftAmount)} em ${m.name}.\nMarcado como Offline no histórico.`
+        );
+        setStep('result');
+      } finally {
+        setBusy(false);
+      }
       return;
     }
 
@@ -427,25 +460,33 @@ export const UssdModal: React.FC<UssdModalProps> = ({
     }
 
     if (step === 'agent_pin') {
-      if (val !== state.user.pin) {
-        setStatusError(`PIN errado (demo: ${state.user.pin}).`);
+      if (!/^\d{4}$/.test(val)) {
+        setStatusError('Escreve o teu PIN de 4 números.');
         return;
       }
-      const res = onAgentOp({
-        mode: draftAgentMode,
-        agentName: 'Agente Tia Rosa',
-        market: 'Mercado dos Congolenses',
-        amountKz: draftAmount,
-        viaUssd: true,
-      });
-      setResultText(
-        res.ok
-          ? draftAgentMode === 'deposit'
+      setBusy(true);
+      try {
+        const res = await onAgentOp({
+          mode: draftAgentMode,
+          agentName: 'Agente Tia Rosa',
+          market: 'Mercado dos Congolenses',
+          amountKz: draftAmount,
+          pin: val,
+          viaUssd: true,
+        });
+        if (!res.ok) {
+          setStatusError(res.message || 'Operação não concluída.');
+          return;
+        }
+        setResultText(
+          draftAgentMode === 'deposit'
             ? `KAIU! Depósito confirmado:\n+${formatKz(draftAmount)} na tua conta.`
             : `KAIU! Código para levantar ${formatKz(draftAmount)}:\nCÓDIGO: ${res.pickupCode}\nMostra ao Agente Tia Rosa.`
-          : `Aviso: ${res.message}`
-      );
-      setStep('result');
+        );
+        setStep('result');
+      } finally {
+        setBusy(false);
+      }
       return;
     }
 
@@ -459,32 +500,42 @@ export const UssdModal: React.FC<UssdModalProps> = ({
     }
 
     if (step === 'kixikila_pin') {
-      if (val !== state.user.pin) {
-        setStatusError(`PIN errado (demo: ${state.user.pin}).`);
+      if (!/^\d{4}$/.test(val) || !firstGroup) {
+        setStatusError('Escreve o teu PIN de 4 números.');
         return;
       }
-      if (!firstGroup) return;
-      const res = onPayKixikila(firstGroup.id, true);
-      setResultText(
-        res.ok
-          ? `KAIU! Cota paga via *404#:\n${formatKz(firstGroup.contributionKz)} em ${firstGroup.name}.`
-          : `Aviso: ${res.message}`
-      );
-      setStep('result');
+      setBusy(true);
+      try {
+        const res = await onPayKixikila(firstGroup.id, val, true);
+        if (!res.ok) {
+          setStatusError(res.message || 'Não foi possível pagar a cota.');
+          return;
+        }
+        setResultText(
+          `KAIU! Cota paga via *404#:\n${formatKz(firstGroup.contributionKz)} em ${firstGroup.name}.`
+        );
+        setStep('result');
+      } finally {
+        setBusy(false);
+      }
     }
   };
 
   const screen = getScreenContent();
+  const isPinStep =
+    step === 'send_pin' ||
+    step === 'pay_pin' ||
+    step === 'agent_pin' ||
+    step === 'kixikila_pin';
 
   return (
     <div
       className="fixed inset-0 z-50 bg-[#131711]/90 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Simulador de menu USSD *404#"
+      aria-label="Menu USSD *404#"
     >
       <div className="w-full max-w-[390px] rounded-[28px] bg-[#1C211B] border border-[#3B4239] text-[#F7F5EF] shadow-2xl overflow-hidden animate-sheet-up">
-        {/* Classic carrier status bar */}
         <div className="px-4 py-3 bg-[#131711] border-b border-[#2F352E] flex items-center justify-between text-xs">
           <div className="flex items-center gap-2 text-[#FFC531] font-mono font-bold">
             <Signal className="w-4 h-4" />
@@ -498,7 +549,7 @@ export const UssdModal: React.FC<UssdModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              aria-label="Fechar simulador USSD"
+              aria-label="Fechar menu USSD"
               className="w-8 h-8 rounded-full bg-[#2F352E] flex items-center justify-center text-[#F7F5EF] cursor-pointer"
             >
               <X className="w-4 h-4" />
@@ -506,25 +557,24 @@ export const UssdModal: React.FC<UssdModalProps> = ({
           </div>
         </div>
 
-        {/* Authentic USSD text body */}
         <div className="p-5 space-y-4">
           <pre className="whitespace-pre-wrap font-mono text-sm leading-relaxed text-[#F7F5EF] bg-[#131711] rounded-2xl p-4 border border-[#2F352E] min-h-[190px]">
-            {screen.text}
+            {busy ? 'A comunicar com a KAIU (*404#)...' : screen.text}
           </pre>
 
           {statusError ? (
             <p className="text-xs font-semibold text-[#FFC531] font-mono">{statusError}</p>
           ) : null}
 
-          {/* Quick tap USSD helper chips */}
           {screen.quickOptions && screen.quickOptions.length > 0 ? (
             <div className="flex flex-wrap gap-1.5">
               {screen.quickOptions.map((opt) => (
                 <button
                   key={`${opt.label}-${opt.value}`}
                   type="button"
-                  onClick={() => handleSubmitValue(opt.value)}
-                  className="px-3 py-2 rounded-xl bg-[#2B332A] hover:bg-[#384336] border border-[#455043] text-xs font-mono font-bold text-[#FFC531] cursor-pointer"
+                  disabled={busy}
+                  onClick={() => void handleSubmitValue(opt.value)}
+                  className="px-3 py-2 rounded-xl bg-[#2B332A] hover:bg-[#384336] border border-[#455043] text-xs font-mono font-bold text-[#FFC531] cursor-pointer disabled:opacity-50"
                 >
                   {opt.label}
                 </button>
@@ -532,20 +582,19 @@ export const UssdModal: React.FC<UssdModalProps> = ({
             </div>
           ) : null}
 
-          {/* Classic USSD reply input */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              handleSubmitValue(input);
+              void handleSubmitValue(input);
             }}
             className="space-y-3"
           >
             <input
-              type="text"
+              type={isPinStep ? 'password' : 'text'}
               inputMode="numeric"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Escreve o número da opção..."
+              placeholder={isPinStep ? 'Escreve o teu PIN (4 dígitos)...' : 'Escreve o número da opção...'}
               className="w-full min-h-[50px] rounded-xl bg-[#131711] border-2 border-[#0B6B3A] focus:border-[#FFC531] px-4 font-mono text-base text-[#F7F5EF] outline-none"
             />
 
@@ -559,7 +608,8 @@ export const UssdModal: React.FC<UssdModalProps> = ({
               </button>
               <button
                 type="submit"
-                className="min-h-[52px] rounded-xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-sm cursor-pointer"
+                disabled={busy}
+                className="min-h-[52px] rounded-xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-sm cursor-pointer disabled:opacity-50"
               >
                 Enviar
               </button>

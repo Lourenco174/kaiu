@@ -16,49 +16,59 @@ import {
   ChevronRight,
   Wallet,
   X,
+  RefreshCw,
 } from 'lucide-react';
 import { KaiuLogo } from '../components/KaiuLogo';
-import { ConnectionMode, KaiuState, ScreenRoute } from '../types/kaiu';
+import { ActionResult, ConnectionMode, KaiuState, ScreenRoute } from '../types/kaiu';
 import { formatKz, formatTimeLabel, formatUsd } from '../utils/format';
 
 interface HomeScreenProps {
   state: KaiuState;
+  syncing: boolean;
+  onSyncNow: () => void;
   onNavigate: (route: ScreenRoute) => void;
   onSetMode: (mode: ConnectionMode) => void;
   onToggleHide: () => void;
-  onMoveOfflinePocket: (direction: 'to_offline' | 'to_main', amountKz: number) => { ok: boolean; message?: string };
+  onMoveOfflinePocket: (
+    direction: 'to_offline' | 'to_main',
+    amountKz: number
+  ) => Promise<ActionResult>;
   onOpenUssd: () => void;
 }
 
 const MODE_META: Record<
   ConnectionMode,
-  { label: string; desc: string; pillClass: string; dotColor: string; Icon: React.ComponentType<{ className?: string }> }
+  {
+    label: string;
+    desc: string;
+    pillClass: string;
+    Icon: React.ComponentType<{ className?: string }>;
+  }
 > = {
   online: {
     label: 'Online',
-    desc: 'Com internet normal. Todas as operações funcionam na hora.',
+    desc: 'Ligado à rede. Saldo e envios sincronizam em tempo real entre telemóveis.',
     pillClass: 'bg-[#E6F2EB] text-[#0B6B3A] border-[#0B6B3A]/20',
-    dotColor: '#0B6B3A',
     Icon: Wifi,
   },
   no_data: {
     label: 'Sem dados',
-    desc: 'Sem saldo de internet no telemóvel. A KAIU continua ligada por canal USSD.',
+    desc: 'Sem saldo de internet. Usa o canal leve ou o menu USSD *404#.',
     pillClass: 'bg-[#FFF5D6] text-[#805B00] border-[#FFC531]',
-    dotColor: '#D99B00',
     Icon: SignalLow,
   },
   offline: {
     label: 'Offline',
-    desc: 'Sem rede nenhuma. Pagas e envias com o dinheiro do teu Bolso Offline.',
+    desc: 'Sem rede nenhuma. Os pagamentos saem do Bolso Offline e sincronizam quando a rede voltar.',
     pillClass: 'bg-[#131711] text-[#FFC531] border-[#131711]',
-    dotColor: '#FFC531',
     Icon: WifiOff,
   },
 };
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   state,
+  syncing,
+  onSyncNow,
   onNavigate,
   onSetMode,
   onToggleHide,
@@ -69,26 +79,32 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [pocketSheetOpen, setPocketSheetOpen] = useState(false);
   const [pocketDirection, setPocketDirection] = useState<'to_offline' | 'to_main'>('to_offline');
   const [pocketAmount, setPocketAmount] = useState(5000);
+  const [pocketBusy, setPocketBusy] = useState(false);
   const [pocketFeedback, setPocketFeedback] = useState('');
 
   const modeInfo = MODE_META[state.connectionMode];
   const ModeIcon = modeInfo.Icon;
-  const firstName = state.user.name.split(' ')[0];
-  const recentTxs = state.transactions.slice(0, 3);
+  const firstName = state.user.name.split(' ')[0] || 'Cliente';
+  const recentTxs = state.transactions.slice(0, 4);
 
-  const handlePocketSubmit = () => {
-    const res = onMoveOfflinePocket(pocketDirection, pocketAmount);
-    if (!res.ok) {
-      setPocketFeedback(res.message || 'Não foi possível mover este valor.');
-      return;
-    }
+  const handlePocketSubmit = async () => {
+    setPocketBusy(true);
     setPocketFeedback('');
-    setPocketSheetOpen(false);
+    try {
+      const res = await onMoveOfflinePocket(pocketDirection, pocketAmount);
+      if (!res.ok) {
+        setPocketFeedback(res.message || 'Não foi possível mover este valor.');
+        return;
+      }
+      setPocketSheetOpen(false);
+    } finally {
+      setPocketBusy(false);
+    }
   };
 
   return (
     <div className="px-4 pt-4 pb-6 space-y-4">
-      {/* Top Bar: Logo + Greeting + Mode indicator */}
+      {/* Top Bar */}
       <header className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
           <KaiuLogo variant="icon" size={38} />
@@ -100,18 +116,47 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setModeSheetOpen(true)}
-          aria-label="Mudar modo de ligação"
-          className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-full border text-xs font-bold cursor-pointer transition-colors shrink-0 ${modeInfo.pillClass}`}
-        >
-          <ModeIcon className="w-4 h-4" />
-          <span>{modeInfo.label}</span>
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={onSyncNow}
+            aria-label="Actualizar saldo"
+            className="w-9 h-9 rounded-full bg-[#FFFFFF] border border-[#E5DFD2] flex items-center justify-center text-[#0B6B3A] cursor-pointer"
+          >
+            <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setModeSheetOpen(true)}
+            aria-label="Mudar modo de ligação"
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-full border text-xs font-bold cursor-pointer transition-colors ${modeInfo.pillClass}`}
+          >
+            <ModeIcon className="w-4 h-4" />
+            <span>{modeInfo.label}</span>
+          </button>
+        </div>
       </header>
 
-      {/* Offline / Sem Dados helper banner */}
+      {/* Pending offline sync banner */}
+      {state.pendingOfflineOps.length > 0 ? (
+        <div className="rounded-2xl bg-[#FFF5D6] border border-[#FFC531] px-4 py-3 flex items-center justify-between gap-3">
+          <p className="text-xs font-bold text-[#131711]">
+            {state.pendingOfflineOps.length} operação(ões) Offline à espera de rede para sincronizar.
+          </p>
+          {state.connectionMode !== 'offline' ? (
+            <button
+              type="button"
+              onClick={onSyncNow}
+              className="px-3 py-1.5 rounded-xl bg-[#0B6B3A] text-[#F7F5EF] text-xs font-bold shrink-0 cursor-pointer"
+            >
+              Sincronizar
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Offline / Sem Dados banner */}
       {state.connectionMode !== 'online' ? (
         <div className="rounded-2xl bg-[#FFF5D6] border border-[#FFC531] px-4 py-3 flex items-center justify-between gap-3">
           <div className="min-w-0">
@@ -156,11 +201,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </p>
 
         <div className="mt-3 flex items-center justify-between text-xs text-[#F7F5EF]/80">
-          <span>{state.user.phone}</span>
+          <span className="tabular-nums">{state.user.phone}</span>
           <span className="font-semibold text-[#FFC531]">Mandou, KAIU.</span>
         </div>
 
-        {/* Bolso Offline strip inside/attached */}
+        {/* Bolso Offline strip */}
         <div className="mt-4 rounded-2xl bg-[#08502B] border border-[#F7F5EF]/15 p-3.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-11 h-11 rounded-xl bg-[#FFC531] text-[#131711] flex items-center justify-center shrink-0">
@@ -185,10 +230,31 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             }}
             className="min-h-[42px] px-3.5 rounded-xl bg-[#F7F5EF] text-[#0B6B3A] font-bold text-xs shrink-0 cursor-pointer active:scale-95 transition-transform"
           >
-            Carregar
+            Gerir
           </button>
         </div>
       </section>
+
+      {/* Helpful deposit CTA when new account has 0 Kz */}
+      {state.user.balanceKz === 0 && state.user.offlineBalanceKz === 0 ? (
+        <button
+          type="button"
+          onClick={() => onNavigate('agents')}
+          className="w-full rounded-2xl bg-[#FFF5D6] border-2 border-[#FFC531] p-4 flex items-center justify-between gap-3 text-left cursor-pointer"
+        >
+          <div>
+            <p className="font-display font-extrabold text-sm text-[#131711]">
+              Carrega a tua carteira num Agente
+            </p>
+            <p className="text-xs text-[#5A6056] mt-0.5">
+              Deposita Kwanzas num agente perto de ti para começar a enviar e pagar.
+            </p>
+          </div>
+          <span className="px-3 py-2 rounded-xl bg-[#0B6B3A] text-[#F7F5EF] text-xs font-bold shrink-0">
+            Depositar
+          </span>
+        </button>
+      ) : null}
 
       {/* 4 Big Primary Shortcuts */}
       <section aria-label="Atalhos rápidos" className="grid grid-cols-2 gap-3">
@@ -230,7 +296,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </span>
           <div>
             <span className="block font-display font-extrabold text-base leading-tight">Pagar</span>
-            <span className="block text-xs font-medium text-[#5A6056] mt-0.5">Comerciante</span>
+            <span className="block text-xs font-medium text-[#5A6056] mt-0.5">Ler QR ou banca</span>
           </div>
         </button>
 
@@ -274,7 +340,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <ChevronRight className="w-5 h-5 text-[#FFC531] shrink-0" />
       </button>
 
-      {/* Recent Activity Preview */}
+      {/* Recent Activity */}
       <section className="rounded-2xl bg-[#FFFFFF] border border-[#E5DFD2] p-4">
         <div className="flex items-center justify-between mb-3">
           <h2 className="font-display font-extrabold text-base text-[#131711] flex items-center gap-2">
@@ -290,53 +356,62 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </button>
         </div>
 
-        <div className="divide-y divide-[#F0ECE2]">
-          {recentTxs.map((tx) => {
-            const isIn = tx.amountKz > 0;
-            return (
-              <button
-                key={tx.id}
-                type="button"
-                onClick={() => onNavigate('history')}
-                className="w-full py-3 first:pt-1 last:pb-1 flex items-center justify-between gap-3 text-left cursor-pointer"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div
-                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                      isIn ? 'bg-[#E6F2EB] text-[#0B6B3A]' : 'bg-[#F7F5EF] text-[#131711]'
+        {recentTxs.length === 0 ? (
+          <div className="py-4 text-center">
+            <p className="text-sm font-bold text-[#131711]">Ainda sem movimentos</p>
+            <p className="text-xs text-[#5A6056] mt-0.5">
+              Deposita num agente ou recebe via QR para veres as tuas operações aqui.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-[#F0ECE2]">
+            {recentTxs.map((tx) => {
+              const isIn = tx.amountKz > 0;
+              return (
+                <button
+                  key={tx.id}
+                  type="button"
+                  onClick={() => onNavigate('history')}
+                  className="w-full py-3 first:pt-1 last:pb-1 flex items-center justify-between gap-3 text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                        isIn ? 'bg-[#E6F2EB] text-[#0B6B3A]' : 'bg-[#F7F5EF] text-[#131711]'
+                      }`}
+                    >
+                      {isIn ? (
+                        <ArrowDownLeft className="w-5 h-5" />
+                      ) : (
+                        <ArrowUpRight className="w-5 h-5" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <p className="text-sm font-bold text-[#131711] truncate">{tx.title}</p>
+                        {tx.isOffline ? (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#FFF5D6] text-[#805B00] text-[10px] font-bold">
+                            <WifiOff className="w-2.5 h-2.5" />
+                            Offline
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="text-xs text-[#5A6056] truncate">{formatTimeLabel(tx.createdAt)}</p>
+                    </div>
+                  </div>
+
+                  <span
+                    className={`font-display font-extrabold text-sm tabular-nums shrink-0 ${
+                      isIn ? 'text-[#0B6B3A]' : 'text-[#131711]'
                     }`}
                   >
-                    {isIn ? (
-                      <ArrowDownLeft className="w-5 h-5" />
-                    ) : (
-                      <ArrowUpRight className="w-5 h-5" />
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <p className="text-sm font-bold text-[#131711] truncate">{tx.title}</p>
-                      {tx.isOffline ? (
-                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#FFF5D6] text-[#805B00] text-[10px] font-bold">
-                          <WifiOff className="w-2.5 h-2.5" />
-                          Offline
-                        </span>
-                      ) : null}
-                    </div>
-                    <p className="text-xs text-[#5A6056] truncate">{formatTimeLabel(tx.createdAt)}</p>
-                  </div>
-                </div>
-
-                <span
-                  className={`font-display font-extrabold text-sm tabular-nums shrink-0 ${
-                    isIn ? 'text-[#0B6B3A]' : 'text-[#131711]'
-                  }`}
-                >
-                  {isIn ? `+${formatKz(tx.amountKz)}` : formatKz(tx.amountKz)}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+                    {isIn ? `+${formatKz(tx.amountKz)}` : formatKz(tx.amountKz)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* Connection Mode Switcher Modal */}
@@ -398,7 +473,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </div>
       ) : null}
 
-      {/* Bolso Offline Top-Up / Withdraw Sheet */}
+      {/* Bolso Offline Sheet */}
       {pocketSheetOpen ? (
         <div
           className="fixed inset-0 z-50 bg-[#131711]/55 flex items-end sm:items-center justify-center p-0 sm:p-4"
@@ -425,7 +500,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               Guarda Kwanzas aqui para poderes pagar na praça mesmo quando não há rede ou saldo de internet.
             </p>
 
-            {/* Direction tabs */}
             <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[#EAE5D9] mb-4">
               <button
                 type="button"
@@ -483,12 +557,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
             <button
               type="button"
-              onClick={handlePocketSubmit}
-              className="w-full min-h-[56px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base cursor-pointer"
+              disabled={pocketBusy}
+              onClick={() => void handlePocketSubmit()}
+              className="w-full min-h-[56px] rounded-2xl bg-[#FFC531] active:bg-[#E8AE19] text-[#131711] font-display font-extrabold text-base cursor-pointer disabled:opacity-60"
             >
-              {pocketDirection === 'to_offline'
-                ? `Carregar ${formatKz(pocketAmount)} no Bolso`
-                : `Devolver ${formatKz(pocketAmount)} ao Principal`}
+              {pocketBusy
+                ? 'A actualizar...'
+                : pocketDirection === 'to_offline'
+                  ? `Carregar ${formatKz(pocketAmount)} no Bolso`
+                  : `Devolver ${formatKz(pocketAmount)} ao Principal`}
             </button>
           </div>
         </div>
