@@ -17,7 +17,7 @@ import {
   StoredTransaction,
   verifyPin,
   verifySessionToken,
-} from './_lib/store';
+} from './_lib/store.js';
 
 export async function POST(request: Request): Promise<Response> {
   const startedAt = performance.now();

@@ -15,7 +15,7 @@ import {
   StoredTransaction,
   verifyPin,
   verifySessionToken,
-} from './_lib/store';
+} from './_lib/store.js';
 
 async function buildWalletPayload(digits: string) {
   const [account, dir, groups] = await Promise.all([

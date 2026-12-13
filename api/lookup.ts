@@ -5,7 +5,7 @@ import {
   getAccount,
   jsonResponse,
   verifySessionToken,
-} from './_lib/store';
+} from './_lib/store.js';
 
 export async function GET(request: Request): Promise<Response> {
   const startedAt = performance.now();
